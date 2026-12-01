@@ -1,0 +1,9 @@
+tests/out/
+*.pdf
+*.png
+*.log
+*.done
+*.cmd
+*.sh
+.DS_Store
+Thumbs.db
