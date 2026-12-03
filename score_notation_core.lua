@@ -1,0 +1,2181 @@
+local M = {}
+
+M.INSTRUMENT_PRESETS = {
+  { id = "drums",     label = "Drums" },
+  { id = "guitar",    label = "Guitar" },
+  { id = "bass",      label = "Bass" },
+  { id = "keyboards", label = "Keyboards" },
+  { id = "vocals",    label = "Vocals" },
+}
+
+M.GUITAR_VIEWS = {
+  { id = "staff_tab",  label = "Staff + Tab" },
+  { id = "tab_only",   label = "Tab Only" },
+  { id = "staff_only", label = "Staff Only" },
+}
+
+M.GUITAR_TUNINGS = {
+  { id = "standard",     label = "Standard (EADGBE)",     pitches = { 40, 45, 50, 55, 59, 64 } },
+  { id = "drop_d",       label = "Drop D (DADGBE)",       pitches = { 38, 45, 50, 55, 59, 64 } },
+  { id = "eb_standard",  label = "Eb Standard",           pitches = { 39, 44, 49, 54, 58, 63 } },
+  { id = "drop_c",       label = "Drop C (CGCFAD)",       pitches = { 36, 43, 48, 53, 57, 62 } },
+  { id = "dadgad",       label = "DADGAD",                pitches = { 38, 45, 50, 55, 57, 62 } },
+  { id = "seven_string", label = "7-String (BEADGBE)",    pitches = { 35, 40, 45, 50, 55, 59, 64 } },
+}
+
+M.BASS_VIEWS = {
+  { id = "staff_tab",  label = "Staff + Tab" },
+  { id = "tab_only",   label = "Tab Only" },
+  { id = "staff_only", label = "Staff Only" },
+}
+
+M.BASS_TUNINGS = {
+  { id = "bass_4",        label = "4-Str Standard (EADG)",  pitches = { 28, 33, 38, 43 } },
+  { id = "bass_4_drop_d", label = "4-Str Drop D (DADG)",    pitches = { 26, 33, 38, 43 } },
+  { id = "bass_4_eb",     label = "4-Str Eb Standard",      pitches = { 27, 32, 37, 42 } },
+  { id = "bass_5",        label = "5-Str Standard (BEADG)", pitches = { 23, 28, 33, 38, 43 } },
+  { id = "bass_5_drop_a", label = "5-Str Drop A (AEADG)",   pitches = { 21, 28, 33, 38, 43 } },
+  { id = "bass_6",        label = "6-Str Standard (BEADGC)", pitches = { 23, 28, 33, 38, 43, 48 } },
+}
+
+M.CAPO_OPTIONS = {
+  { id = "0", label = "No Capo" },
+  { id = "1", label = "Capo I" },
+  { id = "2", label = "Capo II" },
+  { id = "3", label = "Capo III" },
+  { id = "4", label = "Capo IV" },
+  { id = "5", label = "Capo V" },
+  { id = "6", label = "Capo VI" },
+  { id = "7", label = "Capo VII" },
+}
+
+M.CHORD_MODES_GUITAR = {
+  { id = "names",      label = "Chord Names" },
+  { id = "fretboards", label = "Chords + Fretboards" },
+  { id = "off",        label = "No Chords" },
+}
+
+M.CHORD_MODES_BASIC = {
+  { id = "names", label = "Chord Names" },
+  { id = "off",   label = "No Chords" },
+}
+
+M.KB_LAYOUTS = {
+  { id = "multi_part",  label = "Multi-Part Staves" },
+  { id = "merge_grand", label = "Merged Grand Staff" },
+}
+
+M.SPLIT_OPTIONS = {
+  { id = "53", label = "Split F3" },
+  { id = "55", label = "Split G3" },
+  { id = "60", label = "Split C4" },
+  { id = "64", label = "Split E4" },
+}
+
+M.VOCAL_CLEFS = {
+  { id = "auto",     label = "Auto Clef" },
+  { id = "treble",   label = "Treble" },
+  { id = "treble_8", label = "Treble 8vb (Tenor)" },
+  { id = "bass",     label = "Bass" },
+}
+
+M.KEY_SIGNATURES = {
+  { id = "auto", label = "Key: Auto" },
+  { id = "C",    label = "C maj",  ly = "c \\major",   flats = false },
+  { id = "G",    label = "G maj",  ly = "g \\major",   flats = false },
+  { id = "D",    label = "D maj",  ly = "d \\major",   flats = false },
+  { id = "A",    label = "A maj",  ly = "a \\major",   flats = false },
+  { id = "E",    label = "E maj",  ly = "e \\major",   flats = false },
+  { id = "F",    label = "F maj",  ly = "f \\major",   flats = true },
+  { id = "Bb",   label = "Bb maj", ly = "bes \\major", flats = true },
+  { id = "Eb",   label = "Eb maj", ly = "ees \\major", flats = true },
+  { id = "Ab",   label = "Ab maj", ly = "aes \\major", flats = true },
+  { id = "Am",   label = "A min",  ly = "a \\minor",   flats = false },
+  { id = "Em",   label = "E min",  ly = "e \\minor",   flats = false },
+  { id = "Bm",   label = "B min",  ly = "b \\minor",   flats = false },
+  { id = "F#m",  label = "F# min", ly = "fis \\minor", flats = false },
+  { id = "C#m",  label = "C# min", ly = "cis \\minor", flats = false },
+  { id = "Dm",   label = "D min",  ly = "d \\minor",   flats = true },
+  { id = "Gm",   label = "G min",  ly = "g \\minor",   flats = true },
+  { id = "Cm",   label = "C min",  ly = "c \\minor",   flats = true },
+  { id = "Fm",   label = "F min",  ly = "f \\minor",   flats = true },
+}
+
+local KEY_BY_ID = {}
+for _, k in ipairs(M.KEY_SIGNATURES) do
+  KEY_BY_ID[k.id] = k
+end
+
+local GUITAR_TUNING_BY_ID = {}
+for _, t in ipairs(M.GUITAR_TUNINGS) do
+  GUITAR_TUNING_BY_ID[t.id] = t
+end
+
+local BASS_TUNING_BY_ID = {}
+for _, t in ipairs(M.BASS_TUNINGS) do
+  BASS_TUNING_BY_ID[t.id] = t
+end
+
+M.KIT_PIECES = {
+  hhp   = { ly_token = "hhp",   ly_symbol = "pedalhihat",       group = "foot",   compact = { "cross",          "#f",       -4 }, weinberg = { "cross",          "#f",      -5 } },
+  bd2   = { ly_token = "bda",   ly_symbol = "acousticbassdrum", group = "foot",   compact = { "()",             "#f",       -4 }, weinberg = { "()",             "#f",      -4 } },
+  bd    = { ly_token = "bd",    ly_symbol = "bassdrum",         group = "foot",   compact = { "()",             "#f",       -3 }, weinberg = { "()",             "#f",      -3 } },
+  tomfl = { ly_token = "tomfl", ly_symbol = "lowfloortom",      group = "tom",    compact = { "()",             "#f",       -2 }, weinberg = { "()",             "#f",      -2 } },
+  toml  = { ly_token = "toml",  ly_symbol = "lowtom",           group = "tom",    compact = { "()",             "#f",       -1 }, weinberg = { "()",             "#f",      -1 } },
+  tomml = { ly_token = "tomml", ly_symbol = "lowmidtom",        group = "tom",    compact = { "()",             "#f",        0 }, weinberg = { "()",             "#f",       2 } },
+  sn    = { ly_token = "sn",    ly_symbol = "snare",            group = "snare",  compact = { "()",             "#f",        1 }, weinberg = { "()",             "#f",       1 } },
+  snp   = { ly_token = "sn",    ly_symbol = "snare",            group = "snare",  accent = true, compact = { "()", "#f",     1 }, weinberg = { "()",             "#f",       1 } },
+  ss    = { ly_token = "ss",    ly_symbol = "sidestick",        group = "snare",  compact = { "cross",          "#f",        1 }, weinberg = { "cross",          "#f",       1 } },
+  hc    = { ly_token = "hc",    ly_symbol = "handclap",         group = "snare",  compact = { "slash",          "#f",        1 }, weinberg = { "triangle",       "#f",       1 } },
+  tommh = { ly_token = "tommh", ly_symbol = "himidtom",         group = "tom",    compact = { "()",             "#f",        2 }, weinberg = { "()",             "#f",       3 } },
+  tomh  = { ly_token = "tomh",  ly_symbol = "hightom",          group = "tom",    compact = { "()",             "#f",        3 }, weinberg = { "()",             "#f",       4 } },
+  cb    = { ly_token = "cb",    ly_symbol = "cowbell",          group = "aux",    compact = { "triangle",       "#f",        3 }, weinberg = { "triangle",       "#f",       3 } },
+  cymr  = { ly_token = "cymr",  ly_symbol = "ridecymbal",       group = "cymbal", compact = { "cross",          "#f",        4 }, weinberg = { "cross",          "#f",       4 } },
+  rb    = { ly_token = "rb",    ly_symbol = "ridebell",         group = "cymbal", compact = { "harmonic",       "#f",        4 }, weinberg = { "diamond",        "#f",       4 } },
+  tamb  = { ly_token = "tamb",  ly_symbol = "tambourine",       group = "aux",    compact = { "harmonic-mixed", "#f",        5 }, weinberg = { "harmonic-mixed", "#f",       5 } },
+  hh    = { ly_token = "hh",    ly_symbol = "hihat",            group = "cymbal", compact = { "cross",          "#f",        5 }, weinberg = { "cross",          "#f",       5 } },
+  hhc   = { ly_token = "hhc",   ly_symbol = "closedhihat",      group = "cymbal", compact = { "cross",          "stopped",   5 }, weinberg = { "cross",          "stopped",  5 } },
+  hho   = { ly_token = "hho",   ly_symbol = "openhihat",        group = "cymbal", compact = { "cross",          "open",      5 }, weinberg = { "cross",          "open",     5 } },
+  hhho  = { ly_token = "hhho",  ly_symbol = "halfopenhihat",    group = "cymbal", compact = { "cross",          "halfopen",  5 }, weinberg = { "xcircle",        "#f",       5 } },
+  cyms  = { ly_token = "cyms",  ly_symbol = "splashcymbal",     group = "cymbal", compact = { "harmonic",       "#f",        5 }, weinberg = { "diamond",        "#f",       6 } },
+  cymc  = { ly_token = "cymc",  ly_symbol = "crashcymbal",      group = "cymbal", compact = { "xcircle",        "#f",        6 }, weinberg = { "cross",          "#f",       6 } },
+  cymca = { ly_token = "cymca", ly_symbol = "crashcymbala",     group = "cymbal", compact = { "xcircle",        "#f",        7 }, weinberg = { "xcircle",        "#f",       6 } },
+  cymch = { ly_token = "cymch", ly_symbol = "chinesecymbal",    group = "cymbal", compact = { "cross",          "accent",    7 }, weinberg = { "mensural",       "#f",       7 } },
+}
+
+local PIECE_SORT_ORDER = {
+  "hhp", "bd2", "bd", "tomfl", "toml", "tomml",
+  "sn", "snp", "ss", "hc",
+  "tommh", "tomh", "cb",
+  "cymr", "rb",
+  "hh", "hhc", "hho", "hhho", "tamb", "cyms", "cymc", "cymca", "cymch",
+}
+local PIECE_RANK = {}
+for idx, id in ipairs(PIECE_SORT_ORDER) do
+  PIECE_RANK[id] = idx
+end
+
+M.DRUM_MAP_LIST = {
+  { id = "auto", label = "Auto (Track Names -> Preset)" },
+  { id = "ssd5", label = "SSD5 / SST5" },
+  { id = "gm",   label = "General MIDI" },
+  { id = "sd3",  label = "Superior Drummer 3" },
+  { id = "ad2",  label = "Addictive Drums 2" },
+  { id = "ggd",  label = "GetGood Drums" },
+}
+
+M.DRUM_MAPS = {
+  ssd5 = {
+    [12] = "tomfl", [14] = "toml",  [17] = "tommh", [19] = "tomh",
+    [21] = "sn",    [22] = "hh",    [26] = "hh",
+    [31] = "cymch", [32] = "cymch", [33] = "snp",   [34] = "ss",
+    [35] = "bd2",   [36] = "bd",    [37] = "ss",    [38] = "sn",
+    [39] = "ss",    [40] = "snp",   [41] = "tomfl", [42] = "hh",
+    [43] = "toml",  [44] = "hhp",   [45] = "tomml", [46] = "hh",
+    [47] = "tommh", [48] = "tomh",  [49] = "cyms",  [50] = "cyms",
+    [51] = "cymr",  [52] = "cymr",  [53] = "rb",    [54] = "cymc",
+    [55] = "cymc",  [56] = "cymca", [57] = "cymca", [58] = "cymr",
+    [59] = "cymr",  [60] = "hh",    [61] = "hh",    [62] = "hhho",
+    [63] = "hho",   [64] = "hho",   [65] = "hho",   [66] = "hh",
+    [67] = "hh",    [68] = "hhho",  [69] = "hho",   [70] = "hho",
+    [71] = "hho",   [72] = "hhp",   [73] = "hho",   [74] = "cb",
+    [75] = "cb",    [76] = "hc",    [77] = "tamb",  [78] = "tamb",
+    [79] = "tamb",  [81] = "cb",    [90] = "cyms",  [91] = "cymc",
+    [92] = "cymca", [93] = "cymch",
+  },
+  gm = {
+    [35] = "bd2",   [36] = "bd",    [37] = "ss",    [38] = "sn",
+    [39] = "hc",    [40] = "snp",   [41] = "tomfl", [42] = "hh",
+    [43] = "toml",  [44] = "hhp",   [45] = "tomml", [46] = "hho",
+    [47] = "tommh", [48] = "tomh",  [49] = "cymc",  [50] = "tomh",
+    [51] = "cymr",  [52] = "cymch", [53] = "rb",    [54] = "tamb",
+    [55] = "cyms",  [56] = "cb",    [57] = "cymca", [59] = "cymr",
+    [81] = "cb",
+  },
+  sd3 = {
+    [22] = "hh",    [24] = "hhho",  [25] = "hho",   [26] = "hho",
+    [30] = "rb",    [33] = "sn",    [35] = "bd2",   [36] = "bd",
+    [37] = "ss",    [38] = "sn",    [39] = "hc",    [40] = "snp",
+    [41] = "tomfl", [42] = "hh",    [43] = "toml",  [44] = "hhp",
+    [45] = "tomml", [46] = "hho",   [47] = "tommh", [48] = "tomh",
+    [49] = "cymc",  [51] = "cymr",  [52] = "cymch", [53] = "rb",
+    [55] = "cyms",  [56] = "cb",    [57] = "cymca", [59] = "cymr",
+    [61] = "hh",    [64] = "hho",
+  },
+  ad2 = {
+    [36] = "bd",    [37] = "snp",   [38] = "sn",    [42] = "ss",
+    [44] = "sn",    [47] = "cb",    [48] = "hhp",   [49] = "hh",
+    [50] = "hh",    [51] = "hh",    [52] = "hh",    [53] = "hh",
+    [54] = "hhho",  [55] = "hho",   [56] = "hho",   [57] = "hho",
+    [58] = "hhp",   [60] = "cymr",  [61] = "rb",    [62] = "cymr",
+    [65] = "tomfl", [67] = "toml",  [69] = "tommh", [71] = "tomh",
+    [77] = "cymc",  [79] = "cymca", [81] = "cyms",
+  },
+  ggd = {
+    [24] = "bd",    [25] = "bd2",   [26] = "sn",    [28] = "sn",
+    [29] = "ss",    [30] = "tomh",  [31] = "tommh", [32] = "toml",
+    [33] = "tomfl", [35] = "hh",    [36] = "hh",    [37] = "hhp",
+    [38] = "hhho",  [39] = "hho",   [40] = "hho",   [48] = "cymc",
+    [50] = "cymca", [52] = "cymr",  [53] = "rb",    [55] = "cyms",
+    [57] = "cymch",
+  },
+}
+
+local SHORT_ALIASES = {
+  kc       = "bd",
+  kd       = "bd2",
+  sc       = "sn",
+  ssd      = "ss",
+  sslide   = "ss",
+  srim     = "ss",
+  srimshot = "snp",
+  srimedge = "snp",
+  ftom2c   = "tomfl",
+  ftom1c   = "toml",
+  rtomc    = "tomml",
+  rtom2c   = "tommh",
+  rtom1c   = "tomh",
+  hhped    = "hhp",
+  hhclosed = "hh",
+  hhtip    = "hh",
+}
+
+function M.resolve_note_name(name)
+  if not name or name == "" then return nil end
+  local s = name:match("^%s*(.-)%s*$"):lower()
+  if s == "" or s:match("^no%s+%d+$") then return nil end
+  if SHORT_ALIASES[s] then return SHORT_ALIASES[s] end
+
+  if s:find("footsplash", 1, true) then return "hho" end
+  if s:find("hi-hat", 1, true) or s:find("hihat", 1, true) or s:find("hi hat", 1, true) or s:match("^hh") then
+    if s:find("pedal", 1, true) or s:find("foot", 1, true) then return "hhp" end
+    if s:find("loosen", 1, true) or s:find("half", 1, true) then return "hhho" end
+    if s:find("open", 1, true) then return "hho" end
+    return "hh"
+  end
+
+  if s:find("china", 1, true) then return "cymch" end
+  if s:find("splash", 1, true) then return "cyms" end
+  if s:find("crash", 1, true) then
+    if s:find("right", 1, true) or s:find(" 2", 1, true) or s:find(" b", 1, true) then
+      return "cymca"
+    end
+    return "cymc"
+  end
+  if s:find("ride", 1, true) then
+    if s:find("bell", 1, true) then return "rb" end
+    return "cymr"
+  end
+  if s:find("tamb", 1, true) then return "tamb" end
+  if s:find("cowbell", 1, true) then return "cb" end
+  if s:find("clap", 1, true) then return "hc" end
+
+  if s:find("kick", 1, true) or s:find("bass drum", 1, true) then
+    if s:find("double", 1, true) or s:find(" 2", 1, true) or s:find("left", 1, true) or s:find("acoustic", 1, true) then
+      return "bd2"
+    end
+    return "bd"
+  end
+
+  if s:find("snare", 1, true) then
+    if s:find("rimshot", 1, true) then return "snp" end
+    if s:find("sidestick", 1, true) or s:find("rimclick", 1, true) or s:find("cross", 1, true) or s:find("side", 1, true) then
+      return "ss"
+    end
+    return "sn"
+  end
+  if s:find("sidestick", 1, true) or s:find("cross stick", 1, true) then return "ss" end
+
+  if s:find("tom", 1, true) then
+    if s:find("floor", 1, true) then
+      if s:find("2", 1, true) or s:find("low", 1, true) then return "tomfl" end
+      return "toml"
+    end
+    if s:find("xtra", 1, true) or s:find("mid", 1, true) or s:find("3", 1, true) then
+      return "tomml"
+    end
+    if s:find("2", 1, true) then return "tommh" end
+    return "tomh"
+  end
+
+  return nil
+end
+
+function M.detect_fallback_preset(notes, fx_names)
+  if fx_names then
+    for _, fx in ipairs(fx_names) do
+      local s = fx:lower()
+      if s:find("ssd", 1, true) or s:find("slate", 1, true) then return "ssd5" end
+      if s:find("superior", 1, true) or s:find("ezdrummer", 1, true) then return "sd3" end
+      if s:find("addictive", 1, true) then return "ad2" end
+      if s:find("ggd", 1, true) or s:find("getgood", 1, true) or s:find("kontakt", 1, true) then return "ggd" end
+    end
+  end
+  if notes then
+    for _, n in ipairs(notes) do
+      if n.note_name and n.note_name ~= "" then
+        local nl = n.note_name:lower()
+        if nl:find("shank", 1, true) or nl:find("xtra rack", 1, true) or nl == "kc" or nl == "srimshot" then
+          return "ssd5"
+        end
+      end
+    end
+  end
+  return "gm"
+end
+
+function M.resolve_piece(note, map_id, fallback_preset)
+  if map_id == "auto" or not map_id then
+    local by_name = M.resolve_note_name(note.note_name)
+    if by_name then return by_name end
+    local preset = M.DRUM_MAPS[fallback_preset or "gm"] or M.DRUM_MAPS.gm
+    return preset[note.pitch]
+  end
+  local preset = M.DRUM_MAPS[map_id]
+  if preset and preset[note.pitch] then return preset[note.pitch] end
+  return M.resolve_note_name(note.note_name)
+end
+
+local function is_voice_two(piece_id, voice_mode)
+  local info = M.KIT_PIECES[piece_id]
+  if not info then return false end
+  if voice_mode == "cymbals_drums" then
+    return info.group == "foot" or info.group == "snare" or info.group == "tom"
+  end
+  return info.group == "foot"
+end
+
+local DUR_TOKEN = {
+  [32] = "1",
+  [24] = "2.",
+  [16] = "2",
+  [12] = "4.",
+  [8]  = "4",
+  [6]  = "8.",
+  [4]  = "8",
+  [3]  = "16.",
+  [2]  = "16",
+  [1]  = "32",
+}
+local HIT_DURS = { 32, 24, 16, 12, 8, 6, 4, 3, 2, 1 }
+local DRUM_HIT_DURS = { 16, 12, 8, 6, 4, 3, 2, 1 }
+local SUB_REST_DURS = { 8, 4, 2, 1 }
+
+local SHARP_NAMES = { "c", "cis", "d", "dis", "e", "f", "fis", "g", "gis", "a", "ais", "b" }
+local FLAT_NAMES  = { "c", "des", "d", "ees", "e", "f", "ges", "g", "aes", "a", "bes", "b" }
+
+function M.midi_to_ly_pitch(midi, prefer_flats)
+  local p = math.max(12, math.min(108, math.floor((midi or 60) + 0.5)))
+  local pc = (p % 12) + 1
+  local oct = math.floor(p / 12) - 4
+  local name = prefer_flats and FLAT_NAMES[pc] or SHARP_NAMES[pc]
+  if oct > 0 then
+    return name .. string.rep("'", oct)
+  elseif oct < 0 then
+    return name .. string.rep(",", -oct)
+  end
+  return name
+end
+
+local MAJOR_PROFILE = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 }
+local MINOR_PROFILE = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 }
+
+local PC_MAJOR_KEY = {
+  [0]  = { id = "C",  ly = "c \\major",   flats = false },
+  [1]  = { id = "Db", ly = "des \\major", flats = true },
+  [2]  = { id = "D",  ly = "d \\major",   flats = false },
+  [3]  = { id = "Eb", ly = "ees \\major", flats = true },
+  [4]  = { id = "E",  ly = "e \\major",   flats = false },
+  [5]  = { id = "F",  ly = "f \\major",   flats = true },
+  [6]  = { id = "Gb", ly = "ges \\major", flats = true },
+  [7]  = { id = "G",  ly = "g \\major",   flats = false },
+  [8]  = { id = "Ab", ly = "aes \\major", flats = true },
+  [9]  = { id = "A",  ly = "a \\major",   flats = false },
+  [10] = { id = "Bb", ly = "bes \\major", flats = true },
+  [11] = { id = "B",  ly = "b \\major",   flats = false },
+}
+
+local PC_MINOR_KEY = {
+  [0]  = { id = "Cm",  ly = "c \\minor",   flats = true },
+  [1]  = { id = "C#m", ly = "cis \\minor", flats = false },
+  [2]  = { id = "Dm",  ly = "d \\minor",   flats = true },
+  [3]  = { id = "Ebm", ly = "ees \\minor", flats = true },
+  [4]  = { id = "Em",  ly = "e \\minor",   flats = false },
+  [5]  = { id = "Fm",  ly = "f \\minor",   flats = true },
+  [6]  = { id = "F#m", ly = "fis \\minor", flats = false },
+  [7]  = { id = "Gm",  ly = "g \\minor",   flats = true },
+  [8]  = { id = "G#m", ly = "gis \\minor", flats = false },
+  [9]  = { id = "Am",  ly = "a \\minor",   flats = false },
+  [10] = { id = "Bbm", ly = "bes \\minor", flats = true },
+  [11] = { id = "Bm",  ly = "b \\minor",   flats = false },
+}
+
+function M.detect_key(all_notes, key_sig_opt)
+  if key_sig_opt and key_sig_opt ~= "auto" and KEY_BY_ID[key_sig_opt] then
+    return KEY_BY_ID[key_sig_opt]
+  end
+  if not all_notes or #all_notes == 0 then
+    return PC_MAJOR_KEY[0]
+  end
+
+  local hist = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+  local total = 0
+  for _, n in ipairs(all_notes) do
+    local pc = (math.floor((n.pitch or 60) + 0.5) % 12) + 1
+    local dur = (n.end_qn and n.qn and n.end_qn > n.qn) and math.min(4.0, n.end_qn - n.qn) or 0.5
+    hist[pc] = hist[pc] + dur
+    total = total + dur
+  end
+  if total <= 0 then return PC_MAJOR_KEY[0] end
+
+  local best_score = -math.huge
+  local best_key = PC_MAJOR_KEY[0]
+
+  for root = 0, 11 do
+    local maj_s, min_s = 0, 0
+    for i = 0, 11 do
+      local w = hist[((root + i) % 12) + 1]
+      maj_s = maj_s + w * MAJOR_PROFILE[i + 1]
+      min_s = min_s + w * MINOR_PROFILE[i + 1]
+    end
+    if maj_s > best_score then
+      best_score = maj_s
+      best_key = PC_MAJOR_KEY[root]
+    end
+    if min_s > best_score then
+      best_score = min_s
+      best_key = PC_MINOR_KEY[root]
+    end
+  end
+
+  return best_key
+end
+
+local CHORD_TEMPLATES = {
+  { suffix = "",      pcs = { 0, 4, 7 },     bonus = 1.2 },
+  { suffix = ":m",    pcs = { 0, 3, 7 },     bonus = 1.2 },
+  { suffix = ":7",    pcs = { 0, 4, 7, 10 }, bonus = 1.1 },
+  { suffix = ":maj7", pcs = { 0, 4, 7, 11 }, bonus = 1.05 },
+  { suffix = ":m7",   pcs = { 0, 3, 7, 10 }, bonus = 1.1 },
+  { suffix = ":5",    pcs = { 0, 7 },        bonus = 0.85 },
+  { suffix = ":sus4", pcs = { 0, 5, 7 },     bonus = 0.95 },
+  { suffix = ":sus2", pcs = { 0, 2, 7 },     bonus = 0.95 },
+  { suffix = ":dim",  pcs = { 0, 3, 6 },     bonus = 0.95 },
+  { suffix = ":aug",  pcs = { 0, 4, 8 },     bonus = 0.90 },
+}
+
+function M.detect_chord_from_pitches(pitches, prefer_flats)
+  if not pitches or #pitches < 2 then return nil end
+  local pc_set = {}
+  local pc_count = 0
+  local bass_pitch = math.huge
+  for _, p in ipairs(pitches) do
+    local mp = math.floor(p + 0.5)
+    if mp < bass_pitch then bass_pitch = mp end
+    local pc = mp % 12
+    if not pc_set[pc] then
+      pc_set[pc] = true
+      pc_count = pc_count + 1
+    end
+  end
+  if pc_count < 2 then return nil end
+
+  local bass_pc = bass_pitch % 12
+  local best_score = -math.huge
+  local best_root = 0
+  local best_tpl = nil
+
+  for root = 0, 11 do
+    for _, tpl in ipairs(CHORD_TEMPLATES) do
+      local matched = 0
+      local tpl_map = {}
+      for _, iv in ipairs(tpl.pcs) do
+        local target_pc = (root + iv) % 12
+        tpl_map[target_pc] = true
+        if pc_set[target_pc] then
+          matched = matched + 1
+        end
+      end
+      if matched == #tpl.pcs then
+        local extras = pc_count - matched
+        local score = matched * 2.0 + tpl.bonus - extras * 1.4
+        if root == bass_pc then
+          score = score + 0.9
+        end
+        if score > best_score then
+          best_score = score
+          best_root = root
+          best_tpl = tpl
+        end
+      end
+    end
+  end
+
+  if not best_tpl or best_score < 2.2 then return nil end
+  local names = prefer_flats and FLAT_NAMES or SHARP_NAMES
+  local root_name = names[best_root + 1]
+  local chord_str = root_name .. best_tpl.suffix
+  if bass_pc ~= best_root and #best_tpl.pcs >= 3 then
+    for _, iv in ipairs(best_tpl.pcs) do
+      if (best_root + iv) % 12 == bass_pc then
+        chord_str = chord_str .. "/" .. names[bass_pc + 1]
+        break
+      end
+    end
+  end
+  return chord_str
+end
+
+local function beat_boundaries(num, denom, m_units)
+  if denom == 8 then
+    if num == 6 then return { 0, 12, 24 }, "3,3" end
+    if num == 9 then return { 0, 12, 24, 36 }, "3,3,3" end
+    if num == 12 then return { 0, 12, 24, 36, 48 }, "3,3,3,3" end
+    if num == 7 then return { 0, 12, 20, 28 }, "3,2,2" end
+    if num == 8 then return { 0, 12, 24, 32 }, "3,3,2" end
+    if num == 10 then return { 0, 12, 24, 32, 40 }, "3,3,2,2" end
+    if num == 5 then return { 0, 12, 20 }, "3,2" end
+    if num == 11 then return { 0, 12, 24, 36, 44 }, "3,3,3,2" end
+  end
+  local step = 8
+  if denom == 2 then step = 16
+  elseif denom == 8 and (num % 3 == 0) then step = 12
+  elseif denom >= 16 then step = 8 end
+  local out = { 0 }
+  local pos = step
+  while pos < m_units do
+    out[#out + 1] = pos
+    pos = pos + step
+  end
+  out[#out + 1] = m_units
+  return out, nil
+end
+
+local function next_beat_after(u, beats)
+  for i = 1, #beats do
+    if beats[i] > u then return beats[i] end
+  end
+  return beats[#beats]
+end
+
+local function emit_rest_span(tokens, a, b, beats, num, denom, rest_prefix)
+  if a >= b then return end
+  local rp = rest_prefix or "r"
+  if denom == 4 and num == 4 then
+    if a == 0 and b == 32 then tokens[#tokens + 1] = rp .. "1"; return end
+    if a == 0 and b == 16 then tokens[#tokens + 1] = rp .. "2"; return end
+    if a == 16 and b == 32 then tokens[#tokens + 1] = rp .. "2"; return end
+    if a == 8 and b == 32 then
+      tokens[#tokens + 1] = rp .. "4"
+      tokens[#tokens + 1] = rp .. "2"
+      return
+    end
+    if a == 0 and b == 24 then
+      tokens[#tokens + 1] = rp .. "2"
+      tokens[#tokens + 1] = rp .. "4"
+      return
+    end
+  end
+
+  local cur = a
+  while cur < b do
+    local nb = next_beat_after(cur, beats)
+    local seg_end = math.min(b, nb)
+    local len = seg_end - cur
+    local is_full_beat = false
+    for i = 1, #beats - 1 do
+      if beats[i] == cur and beats[i + 1] == seg_end then
+        is_full_beat = true
+        break
+      end
+    end
+    if is_full_beat and DUR_TOKEN[len] then
+      tokens[#tokens + 1] = rp .. DUR_TOKEN[len]
+    else
+      local rem = len
+      while rem > 0 do
+        for _, d in ipairs(SUB_REST_DURS) do
+          if d <= rem then
+            tokens[#tokens + 1] = rp .. DUR_TOKEN[d]
+            rem = rem - d
+            break
+          end
+        end
+      end
+    end
+    cur = seg_end
+  end
+end
+
+local function find_measure_idx(measures, qn)
+  local n = #measures
+  if n == 0 then return nil end
+  if qn < measures[1].qn_start then return 1 end
+  local lo, hi = 1, n
+  while lo <= hi do
+    local mid = (lo + hi) // 2
+    local m = measures[mid]
+    if qn < m.qn_start - 1e-6 then
+      hi = mid - 1
+    elseif qn >= m.qn_end - 1e-6 then
+      lo = mid + 1
+    else
+      return mid
+    end
+  end
+  return math.min(math.max(lo, 1), n)
+end
+
+local function escape_ly_string(s)
+  if not s then return "" end
+  return (s:gsub("\\", "\\\\"):gsub('"', '\\"'))
+end
+
+local function format_drum_chord(pieces_map, ghost_vel)
+  local ids = {}
+  for id in pairs(pieces_map) do
+    ids[#ids + 1] = id
+  end
+  if ids[#ids] and pieces_map.sn and pieces_map.snp then
+    pieces_map.sn = nil
+    ids = {}
+    for id in pairs(pieces_map) do ids[#ids + 1] = id end
+  end
+  table.sort(ids, function(a, b)
+    return (PIECE_RANK[a] or 99) < (PIECE_RANK[b] or 99)
+  end)
+
+  local has_accent = false
+  local parts = {}
+  for _, id in ipairs(ids) do
+    local vel = pieces_map[id]
+    local info = M.KIT_PIECES[id]
+    if info.accent then has_accent = true end
+    local tok = info.ly_token
+    if id == "sn" and ghost_vel and vel <= ghost_vel then
+      tok = "\\parenthesize " .. tok
+    end
+    parts[#parts + 1] = tok
+  end
+
+  local body
+  if #parts == 1 and not parts[1]:find("^\\parenthesize") then
+    body = parts[1]
+  else
+    body = "<" .. table.concat(parts, " ") .. ">"
+  end
+  return body, has_accent
+end
+
+local function emit_drum_voice_measure(events_by_u, m_units, beats, num, denom, ghost_vel)
+  local us = {}
+  for u in pairs(events_by_u) do us[#us + 1] = u end
+  if #us == 0 then
+    return "s32*" .. tostring(m_units)
+  end
+  table.sort(us)
+
+  local tokens = {}
+  if us[1] > 0 then
+    emit_rest_span(tokens, 0, us[1], beats, num, denom)
+  end
+
+  for idx = 1, #us do
+    local u = us[idx]
+    local next_u = us[idx + 1] or m_units
+    local clamp_end = math.min(next_u, next_beat_after(u, beats))
+    local span = math.max(1, clamp_end - u)
+    local hit_dur = 1
+    for _, d in ipairs(DRUM_HIT_DURS) do
+      if d <= span then
+        hit_dur = d
+        break
+      end
+    end
+    local chord_str, has_accent = format_drum_chord(events_by_u[u], ghost_vel)
+    local suffix = has_accent and "->" or ""
+    tokens[#tokens + 1] = chord_str .. DUR_TOKEN[hit_dur] .. suffix
+    local after_hit = u + hit_dur
+    if after_hit < next_u then
+      emit_rest_span(tokens, after_hit, next_u, beats, num, denom)
+    end
+  end
+
+  return table.concat(tokens, " ")
+end
+
+local function emit_style_alist(style_key)
+  local seen = {}
+  local lines = {}
+  for _, id in ipairs(PIECE_SORT_ORDER) do
+    local info = M.KIT_PIECES[id]
+    if not seen[info.ly_symbol] then
+      seen[info.ly_symbol] = true
+      local spec = info[style_key]
+      lines[#lines + 1] = string.format("    (%-17s %-15s %-9s %d)", info.ly_symbol, spec[1], spec[2], spec[3])
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, accent_first, dead_note)
+  local cur = a
+  local is_first = true
+  while cur < b do
+    local nb = next_beat_after(cur, beats)
+    local seg_end = math.min(b, nb)
+    if cur == 0 and b == m_units and DUR_TOKEN[b] then
+      seg_end = b
+    elseif cur == 0 and b >= 16 and m_units == 32 and b == 16 then
+      seg_end = 16
+    elseif cur == 16 and b == 32 and m_units == 32 then
+      seg_end = 32
+    end
+    local rem = seg_end - cur
+    while rem > 0 do
+      local chosen = 1
+      for _, d in ipairs(HIT_DURS) do
+        if d <= rem then
+          chosen = d
+          break
+        end
+      end
+      local is_last_chunk = (cur + chosen >= b)
+      local prefix = (dead_note and is_first) and "\\deadNote " or ""
+      local accent = (accent_first and is_first) and "->" or ""
+      local tie = ((not is_last_chunk) or tie_after) and "~" or ""
+      tokens[#tokens + 1] = prefix .. body .. DUR_TOKEN[chosen] .. accent .. tie
+      cur = cur + chosen
+      rem = rem - chosen
+      is_first = false
+    end
+  end
+end
+
+local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
+  opts = opts or {}
+  local n_meas = #m_specs
+  local m_offsets = {}
+  local total_units = 0
+  for i = 1, n_meas do
+    m_offsets[i] = total_units
+    total_units = total_units + m_specs[i].m_units
+  end
+
+  local raw_buckets = {}
+  for _, n in ipairs(notes or {}) do
+    local mi = find_measure_idx(opts.measures, n.qn)
+    if mi then
+      local ms = m_specs[mi]
+      local step = (grid_div == 32 or (ms.m_units % 2 ~= 0)) and 1 or 2
+      local qn_len = ms.spec.qn_end - ms.spec.qn_start
+      local raw_u = (qn_len > 1e-6) and (((n.qn - ms.spec.qn_start) / qn_len) * ms.m_units) or 0
+      local u = math.floor(raw_u / step + 0.5) * step
+      if u < 0 then u = 0 end
+      local gu = m_offsets[mi] + u
+      if gu >= total_units then
+        gu = math.max(0, total_units - step)
+      end
+
+      local end_qn = (n.end_qn and n.end_qn > n.qn) and n.end_qn or (n.qn + 0.25)
+      local end_mi = find_measure_idx(opts.measures, end_qn) or mi
+      local ems = m_specs[end_mi]
+      local eqlen = ems.spec.qn_end - ems.spec.qn_start
+      local eraw = (eqlen > 1e-6) and (((end_qn - ems.spec.qn_start) / eqlen) * ems.m_units) or ems.m_units
+      local eu = math.floor(eraw / step + 0.5) * step
+      local end_gu = math.min(total_units, m_offsets[end_mi] + eu)
+      if end_gu <= gu then end_gu = math.min(total_units, gu + step) end
+
+      local b = raw_buckets[gu]
+      if not b then
+        b = { start_u = gu, end_u = end_gu, pitches = {}, max_vel = 0, qn = n.qn }
+        raw_buckets[gu] = b
+      else
+        if end_gu > b.end_u then b.end_u = end_gu end
+      end
+      local p = math.floor((n.pitch or 60) + 0.5)
+      if opts.min_pitch and p < opts.min_pitch then
+        while p < opts.min_pitch do p = p + 12 end
+      end
+      b.pitches[p] = true
+      local vel = n.vel or 90
+      if vel > b.max_vel then b.max_vel = vel end
+    end
+  end
+
+  local events = {}
+  for _, b in pairs(raw_buckets) do
+    local plist = {}
+    for p in pairs(b.pitches) do plist[#plist + 1] = p end
+    table.sort(plist)
+    b.pitch_list = plist
+    events[#events + 1] = b
+  end
+  table.sort(events, function(a, b) return a.start_u < b.start_u end)
+
+  for i = 1, #events - 1 do
+    if events[i].end_u > events[i + 1].start_u then
+      events[i].end_u = events[i + 1].start_u
+    end
+  end
+
+  local meas_slices = {}
+  for i = 1, n_meas do
+    meas_slices[i] = {}
+  end
+
+  for _, ev in ipairs(events) do
+    local cur = ev.start_u
+    local is_first_seg = true
+    for mi = 1, n_meas do
+      local ms_start = m_offsets[mi]
+      local ms_end = ms_start + m_specs[mi].m_units
+      if ev.end_u > ms_start and cur < ms_end then
+        local seg_a = math.max(cur, ms_start) - ms_start
+        local seg_b = math.min(ev.end_u, ms_end) - ms_start
+        local continues = (ev.end_u > ms_end)
+        if seg_b > seg_a then
+          meas_slices[mi][#meas_slices[mi] + 1] = {
+            a = seg_a,
+            b = seg_b,
+            pitches = ev.pitch_list,
+            max_vel = ev.max_vel,
+            tie_after = continues,
+            is_onset = is_first_seg,
+            qn = ev.qn,
+          }
+          is_first_seg = false
+        end
+        cur = ms_end
+        if cur >= ev.end_u then break end
+      end
+    end
+  end
+
+  return meas_slices, events
+end
+
+local function format_pitched_chord(pitches, prefer_flats)
+  if #pitches == 1 then
+    return M.midi_to_ly_pitch(pitches[1], prefer_flats)
+  end
+  local parts = {}
+  for _, p in ipairs(pitches) do
+    parts[#parts + 1] = M.midi_to_ly_pitch(p, prefer_flats)
+  end
+  return "<" .. table.concat(parts, " ") .. ">"
+end
+
+local function emit_pitched_measures(m_specs, meas_slices, opts)
+  local prefer_flats = opts.prefer_flats
+  local allow_dead = opts.allow_dead_notes
+  local allow_accents = opts.allow_accents
+  local key_ly = opts.key_ly
+  local lines = {}
+  local cur_num, cur_denom, cur_tempo = nil, nil, nil
+  local key_emitted = false
+  local active_bars = 0
+
+  local function directives(ms)
+    local dirs = {}
+    if not key_emitted and key_ly then
+      dirs[#dirs + 1] = "\\key " .. key_ly
+      key_emitted = true
+    end
+    if ms.spec.num ~= cur_num or ms.spec.denom ~= cur_denom then
+      if ms.beat_struct then
+        dirs[#dirs + 1] = string.format("\\time %s %d/%d", ms.beat_struct, ms.spec.num, ms.spec.denom)
+      else
+        dirs[#dirs + 1] = string.format("\\time %d/%d", ms.spec.num, ms.spec.denom)
+      end
+      cur_num, cur_denom = ms.spec.num, ms.spec.denom
+    end
+    if opts.emit_tempo then
+      local bpm = math.floor((ms.spec.tempo or 120) + 0.5)
+      if not cur_tempo or math.abs((ms.spec.tempo or 120) - cur_tempo) >= 0.5 then
+        dirs[#dirs + 1] = string.format("\\tempo 4 = %d", bpm)
+        cur_tempo = ms.spec.tempo or 120
+      end
+    end
+    if #dirs > 0 then return table.concat(dirs, " ") .. " " end
+    return ""
+  end
+
+  local n_meas = #m_specs
+  local i = 1
+  while i <= n_meas do
+    local ms = m_specs[i]
+    local slices = meas_slices[i]
+    if #slices == 0 and opts.compress_rests and opts.can_compress_bar and opts.can_compress_bar[i] then
+      local run_num, run_denom = ms.spec.num, ms.spec.denom
+      local run_tempo = ms.spec.tempo or 120
+      local run_units = ms.m_units
+      local run_len = 1
+      while (i + run_len) <= n_meas do
+        local nxt = m_specs[i + run_len]
+        if #meas_slices[i + run_len] > 0 or not opts.can_compress_bar[i + run_len] then break end
+        if nxt.spec.num ~= run_num or nxt.spec.denom ~= run_denom then break end
+        if math.abs((nxt.spec.tempo or 120) - run_tempo) >= 0.5 then break end
+        run_len = run_len + 1
+      end
+      local prefix = directives(ms)
+      local mult = (run_len > 1) and ("*" .. tostring(run_len)) or ""
+      lines[#lines + 1] = string.format("%sR32*%d%s |", prefix, run_units, mult)
+      active_bars = active_bars + 1
+      i = i + run_len
+    else
+      local prefix = directives(ms)
+      if #slices == 0 then
+        lines[#lines + 1] = string.format("%sR32*%d |", prefix, ms.m_units)
+      else
+        local tokens = {}
+        local cursor = 0
+        for _, sl in ipairs(slices) do
+          if sl.a > cursor then
+            emit_rest_span(tokens, cursor, sl.a, ms.beats, ms.spec.num, ms.spec.denom)
+          end
+          local body = format_pitched_chord(sl.pitches, prefer_flats)
+          local is_dead = allow_dead and sl.is_onset and sl.max_vel <= 32
+          local is_acc = allow_accents and sl.is_onset and sl.max_vel >= 116
+          emit_pitched_span(tokens, body, sl.a, sl.b, ms.beats, ms.m_units, sl.tie_after, is_acc, is_dead)
+          cursor = sl.b
+        end
+        if cursor < ms.m_units then
+          emit_rest_span(tokens, cursor, ms.m_units, ms.beats, ms.spec.num, ms.spec.denom)
+        end
+        lines[#lines + 1] = prefix .. table.concat(tokens, " ") .. " |"
+      end
+      active_bars = active_bars + 1
+      i = i + 1
+    end
+  end
+
+  return table.concat(lines, "\n      "), active_bars
+end
+
+local function build_chord_track_ly(m_specs, all_notes, can_compress_bar, opts)
+  local prefer_flats = opts.prefer_flats
+  local lines = {}
+  local n_meas = #m_specs
+  local i = 1
+
+  while i <= n_meas do
+    local ms = m_specs[i]
+    if opts.compress_rests and can_compress_bar and can_compress_bar[i] then
+      local run_num, run_denom = ms.spec.num, ms.spec.denom
+      local run_tempo = ms.spec.tempo or 120
+      local run_units = ms.m_units
+      local run_len = 1
+      while (i + run_len) <= n_meas do
+        local nxt = m_specs[i + run_len]
+        if not can_compress_bar[i + run_len] then break end
+        if nxt.spec.num ~= run_num or nxt.spec.denom ~= run_denom then break end
+        if math.abs((nxt.spec.tempo or 120) - run_tempo) >= 0.5 then break end
+        run_len = run_len + 1
+      end
+      local mult = (run_len > 1) and ("*" .. tostring(run_len)) or ""
+      lines[#lines + 1] = string.format("s32*%d%s |", run_units, mult)
+      i = i + run_len
+    else
+      local tokens = {}
+      local beats = ms.beats
+      local qn_s = ms.spec.qn_start
+      local qn_len = ms.spec.qn_end - qn_s
+      local segs = {}
+      if #beats >= 4 and ms.m_units == 32 then
+        segs = { { 0, 16 }, { 16, 32 } }
+      else
+        segs = { { 0, ms.m_units } }
+      end
+      for _, seg in ipairs(segs) do
+        local a, b = seg[1], seg[2]
+        local seg_qn_a = qn_s + (a / ms.m_units) * qn_len
+        local seg_qn_b = qn_s + (b / ms.m_units) * qn_len
+        local pitches = {}
+        for _, n in ipairs(all_notes) do
+          local ne = (n.end_qn and n.end_qn > n.qn) and n.end_qn or (n.qn + 0.25)
+          if n.qn < seg_qn_b - 1e-4 and ne > seg_qn_a + 1e-4 then
+            pitches[#pitches + 1] = n.pitch
+          end
+        end
+        local chord = M.detect_chord_from_pitches(pitches, prefer_flats)
+        local dur_len = b - a
+        local dur_tok = DUR_TOKEN[dur_len] or ("32*" .. tostring(dur_len))
+        if chord then
+          local root, rest = chord:match("^([a-g][ei]?s?)(.*)$")
+          tokens[#tokens + 1] = (root or chord) .. dur_tok .. (rest or "")
+        else
+          tokens[#tokens + 1] = "s" .. dur_tok
+        end
+      end
+      lines[#lines + 1] = table.concat(tokens, " ") .. " |"
+      i = i + 1
+    end
+  end
+
+  return table.concat(lines, "\n      ")
+end
+
+local function build_lyrics_ly(events, lyrics)
+  if not lyrics or #lyrics == 0 or not events or #events == 0 then
+    return nil
+  end
+  local sorted_lyr = {}
+  for _, l in ipairs(lyrics) do
+    if l.text and l.text:match("%S") then
+      sorted_lyr[#sorted_lyr + 1] = { qn = l.qn or 0, text = l.text }
+    end
+  end
+  if #sorted_lyr == 0 then return nil end
+  table.sort(sorted_lyr, function(a, b) return a.qn < b.qn end)
+
+  local out = {}
+  local l_idx = 1
+  for _, ev in ipairs(events) do
+    local matched = nil
+    while l_idx <= #sorted_lyr and sorted_lyr[l_idx].qn < ev.qn - 0.35 do
+      l_idx = l_idx + 1
+    end
+    if l_idx <= #sorted_lyr and math.abs(sorted_lyr[l_idx].qn - ev.qn) <= 0.35 then
+      matched = sorted_lyr[l_idx].text
+      l_idx = l_idx + 1
+    end
+    if matched then
+      local trimmed = matched:match("^%s*(.-)%s*$")
+      local has_hyphen = trimmed:sub(-1) == "-"
+      if has_hyphen then
+        trimmed = trimmed:sub(1, -2):match("^%s*(.-)%s*$")
+      end
+      if trimmed == "" then
+        out[#out + 1] = "_"
+      else
+        out[#out + 1] = '"' .. escape_ly_string(trimmed) .. '"'
+        if has_hyphen then
+          out[#out + 1] = "--"
+        end
+      end
+    else
+      out[#out + 1] = "_"
+    end
+  end
+
+  return table.concat(out, " ")
+end
+
+local function format_string_tuning(pitches, capo, prefer_flats)
+  local shifted = {}
+  local cap = tonumber(capo) or 0
+  for _, p in ipairs(pitches) do
+    shifted[#shifted + 1] = M.midi_to_ly_pitch(p + cap, prefer_flats)
+  end
+  return "\\stringTuning <" .. table.concat(shifted, " ") .. ">"
+end
+
+local function detect_vocal_clef(notes, clef_opt)
+  if clef_opt and clef_opt ~= "auto" then return clef_opt end
+  if not notes or #notes == 0 then return "treble" end
+  local ps = {}
+  for _, n in ipairs(notes) do ps[#ps + 1] = n.pitch or 60 end
+  table.sort(ps)
+  local med = ps[math.ceil(#ps * 0.5)] or 60
+  if med < 48 then return "bass" end
+  if med < 57 then return "treble_8" end
+  return "treble"
+end
+
+local function shorten_name(name)
+  local s = (name or "Part"):match("^%s*(.-)%s*$")
+  if #s <= 8 then return s end
+  return s:sub(1, 7) .. "."
+end
+
+function M.compute_safe_layout(measures, active_bar_count, opts)
+  local staff_size = opts.staff_size or 18
+  local dpi = opts.dpi or 175
+  local paper_w = opts.paper_width_mm or 210
+  local layout_mode = opts.layout_mode or "wrapped"
+  local has_header = opts.for_pdf_export or opts.show_header
+  local staff_mult = math.max(1.0, opts.staff_count or 1.0)
+
+  if not opts.for_pdf_export then
+    if layout_mode == "ribbon" then
+      local bars = math.max(1, active_bar_count)
+      paper_w = math.max(180, bars * 50)
+      local est_px_w = (paper_w / 25.4) * dpi
+      if est_px_w > 15200 then
+        dpi = math.max(72, math.floor(15200 * 25.4 / paper_w))
+      end
+    else
+      local bars_per_sys = (staff_mult >= 2.5) and 2.8 or 3.2
+      local est_systems = math.max(1, math.ceil(active_bar_count / bars_per_sys))
+      local ss_mm = (staff_size / 4.0) * (25.4 / 72.27)
+      local est_h_mm = (has_header and 28 or 12) + est_systems * ((10.5 * staff_mult + 6.0) * ss_mm)
+      local est_px_h = (est_h_mm / 25.4) * dpi
+      if est_px_h > 15000 then
+        dpi = math.max(80, math.floor(15000 * 25.4 / est_h_mm))
+      end
+    end
+  end
+
+  return {
+    staff_size = staff_size,
+    dpi = dpi,
+    paper_width_mm = paper_w,
+    top_margin_mm = has_header and 12 or 4,
+    bottom_margin_mm = has_header and 12 or 4,
+    left_margin_mm = has_header and 12 or 6,
+    right_margin_mm = has_header and 12 or 6,
+  }
+end
+
+local function normalize_parts(parts_or_notes, opts)
+  if not parts_or_notes or #parts_or_notes == 0 then
+    return { { id = "part_1", name = opts.subtitle or "Part 1", notes = {}, lyrics = {}, fx_names = opts.fx_names or {} } }
+  end
+  if parts_or_notes[1].pitch ~= nil or parts_or_notes[1].qn ~= nil then
+    return { { id = "part_1", name = opts.subtitle or "Part 1", notes = parts_or_notes, lyrics = opts.lyrics or {}, fx_names = opts.fx_names or {} } }
+  end
+  return parts_or_notes
+end
+
+local function build_sync_blocks(emit_sync)
+  if not emit_sync then return "", "", "" end
+  local sync_scheme = [[
+#(define (emit-col-sync grob)
+  (let* ((sys (ly:grob-system grob))
+         (when (ly:grob-property grob 'when #f)))
+    (if (and sys (ly:moment? when))
+        (let* ((num (ly:moment-main-numerator when))
+               (den (ly:moment-main-denominator when))
+               (x (ly:grob-relative-coordinate grob sys X))
+               (nonmus (if (eq? #t (ly:grob-property grob 'non-musical)) 1 0)))
+          (ly:message "SYNC_X\t~a\t~a\t~a\t~a\t~a"
+                      (object-address sys) num den x nonmus)))))
+]]
+  local paper_sync = [[
+  oddHeaderMarkup = ##f
+  evenHeaderMarkup = ##f
+  oddFooterMarkup = ##f
+  evenFooterMarkup = ##f
+  page-post-process =
+  #(lambda (layout pages)
+     (let ((idx 0))
+       (for-each
+         (lambda (page)
+           (let ((lines (ly:prob-property page 'lines '()))
+                 (confs (ly:prob-property page 'configuration '())))
+             (for-each
+               (lambda (line conf)
+                 (let ((sys (ly:prob-property line 'system-grob #f)))
+                   (if (ly:grob? sys)
+                       (let* ((xoff (ly:prob-property line 'x-offset 0.0))
+                              (yext (ly:grob-extent sys sys Y)))
+                         (set! idx (+ idx 1))
+                         (ly:message "SYNC_SYS\t~a\t~a\t~a\t~a\t~a\t~a"
+                                     idx (object-address sys) xoff conf (car yext) (cdr yext))))))
+               lines confs)))
+         pages)))
+]]
+  local layout_sync = [[
+    \override PaperColumn.after-line-breaking = #emit-col-sync
+    \override NonMusicalPaperColumn.after-line-breaking = #emit-col-sync
+]]
+  return sync_scheme, paper_sync, layout_sync
+end
+
+local function wrap_lilypond_document(body_ly, geom, extra_preamble, extra_layout_ctx, opts)
+  local emit_sync = (not opts.for_pdf_export) and (opts.emit_sync ~= false)
+  local sync_scheme, paper_sync, layout_sync = build_sync_blocks(emit_sync)
+
+  local page_breaking_str
+  local paper_size_str
+  if opts.for_pdf_export then
+    paper_size_str = "  #(set-paper-size \"a4\")\n"
+    page_breaking_str = ""
+  elseif (opts.layout_mode or "wrapped") == "ribbon" then
+    paper_size_str = string.format("  paper-width = %d\\mm\n", geom.paper_width_mm)
+    page_breaking_str = "  page-breaking = #ly:one-line-auto-height-breaking\n"
+  else
+    paper_size_str = string.format("  paper-width = %d\\mm\n", geom.paper_width_mm)
+    page_breaking_str = "  page-breaking = #ly:one-page-breaking\n"
+  end
+
+  local header_block = ""
+  if opts.for_pdf_export or opts.show_header then
+    header_block = string.format([[
+\header {
+  title = "%s"
+  subtitle = "%s"
+  tagline = ##f
+}
+]], escape_ly_string(opts.title or "Score"), escape_ly_string(opts.subtitle or ""))
+  end
+
+  local indent_mm = opts.indent_mm or 0
+  local short_indent_mm = opts.short_indent_mm or 0
+  local sys_spacing_str = opts.for_pdf_export and "" or
+    "  system-system-spacing = #'((basic-distance . 12) (minimum-distance . 8) (padding . 3.0) (stretchability . 6))\n"
+
+  return string.format([[
+\version "2.24.4"
+#(set-global-staff-size %d)
+%s
+%s%s\paper {
+%s  top-margin = %d\mm
+  bottom-margin = %d\mm
+  left-margin = %d\mm
+  right-margin = %d\mm
+  indent = %d\mm
+  short-indent = %d\mm
+  tagline = ##f
+  print-page-number = %s
+  ragged-last-bottom = ##t
+%s%s%s}
+
+\layout {
+  \context {
+    \Score
+    \compressEmptyMeasures
+    currentBarNumber = #%d
+    barNumberVisibility = #all-bar-numbers-visible
+    \override BarNumber.break-visibility = ##(#f #t #t)
+    \override BarNumber.self-alignment-X = #RIGHT
+    \override BarNumber.padding = #2.0
+    \override BarNumber.font-size = #-1.5
+    \override MetronomeMark.font-size = #-1
+%s  }
+%s}
+
+\score {
+%s
+  \layout { }
+}
+]],
+    geom.staff_size,
+    extra_preamble or "",
+    sync_scheme,
+    header_block,
+    paper_size_str,
+    geom.top_margin_mm,
+    geom.bottom_margin_mm,
+    geom.left_margin_mm,
+    geom.right_margin_mm,
+    indent_mm,
+    short_indent_mm,
+    opts.for_pdf_export and "##t" or "##f",
+    sys_spacing_str,
+    page_breaking_str,
+    paper_sync,
+    opts.first_bar_num or 1,
+    layout_sync,
+    extra_layout_ctx or "",
+    body_ly
+  )
+end
+
+local function build_drums_lilypond(measures, part, opts)
+  local notes = part.notes or {}
+  local map_id = opts.map_id or "auto"
+  local style_key = (opts.style == "weinberg" or opts.drum_style == "weinberg") and "weinberg" or "compact"
+  local voice_mode = opts.voice_mode or "hands_feet"
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local ghost_vel = opts.ghost_vel or 45
+  local compress_rests = (opts.compress_rests ~= false)
+  local fallback = M.detect_fallback_preset(notes, part.fx_names or opts.fx_names)
+
+  local n_meas = #measures
+  local m_data = {}
+  for i = 1, n_meas do
+    local m = measures[i]
+    local m_units = math.max(1, math.floor((m.qn_end - m.qn_start) * 8.0 + 0.5))
+    local beats, beat_struct = beat_boundaries(m.num, m.denom, m_units)
+    m_data[i] = {
+      spec = m,
+      m_units = m_units,
+      beats = beats,
+      beat_struct = beat_struct,
+      v1 = {},
+      v2 = {},
+      has_hits = false,
+    }
+  end
+
+  for _, note in ipairs(notes) do
+    local piece_id = M.resolve_piece(note, map_id, fallback)
+    if piece_id and M.KIT_PIECES[piece_id] then
+      local mi = find_measure_idx(measures, note.qn)
+      if mi then
+        local md = m_data[mi]
+        local step = (grid_div == 32 or (md.m_units % 2 ~= 0)) and 1 or 2
+        local qn_len = md.spec.qn_end - md.spec.qn_start
+        local raw_u = (qn_len > 1e-6) and (((note.qn - md.spec.qn_start) / qn_len) * md.m_units) or 0
+        local u = math.floor(raw_u / step + 0.5) * step
+        if u < 0 then u = 0 end
+        if u >= md.m_units then
+          if mi < n_meas then
+            mi = mi + 1
+            md = m_data[mi]
+            u = 0
+          else
+            u = md.m_units - step
+          end
+        end
+        local target_v = is_voice_two(piece_id, voice_mode) and md.v2 or md.v1
+        local bucket = target_v[u]
+        if not bucket then
+          bucket = {}
+          target_v[u] = bucket
+        end
+        local vel = note.vel or 90
+        if not bucket[piece_id] or vel > bucket[piece_id] then
+          bucket[piece_id] = vel
+        end
+        md.has_hits = true
+      end
+    end
+  end
+
+  local v1_lines, v2_lines = {}, {}
+  local cur_num, cur_denom, cur_tempo = nil, nil, nil
+  local active_bar_count = 0
+
+  local function header_directives(spec, beat_struct)
+    local dirs = {}
+    if spec.num ~= cur_num or spec.denom ~= cur_denom then
+      if beat_struct then
+        dirs[#dirs + 1] = string.format("\\time %s %d/%d", beat_struct, spec.num, spec.denom)
+      else
+        dirs[#dirs + 1] = string.format("\\time %d/%d", spec.num, spec.denom)
+      end
+      cur_num, cur_denom = spec.num, spec.denom
+    end
+    local bpm = math.floor((spec.tempo or 120) + 0.5)
+    if not cur_tempo or math.abs((spec.tempo or 120) - cur_tempo) >= 0.5 then
+      dirs[#dirs + 1] = string.format("\\tempo 4 = %d", bpm)
+      cur_tempo = spec.tempo or 120
+    end
+    if #dirs > 0 then return table.concat(dirs, " ") .. " " end
+    return ""
+  end
+
+  local idx = 1
+  while idx <= n_meas do
+    local md = m_data[idx]
+    if not md.has_hits and compress_rests then
+      local run_num, run_denom = md.spec.num, md.spec.denom
+      local run_tempo = md.spec.tempo or 120
+      local run_units = md.m_units
+      local run_len = 1
+      while (idx + run_len) <= n_meas do
+        local nxt = m_data[idx + run_len]
+        if nxt.has_hits then break end
+        if nxt.spec.num ~= run_num or nxt.spec.denom ~= run_denom then break end
+        if math.abs((nxt.spec.tempo or 120) - run_tempo) >= 0.5 then break end
+        run_len = run_len + 1
+      end
+      local prefix = header_directives(md.spec, md.beat_struct)
+      local mult = (run_len > 1) and ("*" .. tostring(run_len)) or ""
+      v1_lines[#v1_lines + 1] = string.format("%s\\oneVoice R32*%d%s \\voiceOne |", prefix, run_units, mult)
+      v2_lines[#v2_lines + 1] = string.format("s32*%d%s |", run_units, mult)
+      active_bar_count = active_bar_count + 1
+      idx = idx + run_len
+    else
+      local prefix = header_directives(md.spec, md.beat_struct)
+      if not md.has_hits then
+        v1_lines[#v1_lines + 1] = string.format("%s\\oneVoice R32*%d \\voiceOne |", prefix, md.m_units)
+        v2_lines[#v2_lines + 1] = string.format("s32*%d |", md.m_units)
+      else
+        local s1 = emit_drum_voice_measure(md.v1, md.m_units, md.beats, md.spec.num, md.spec.denom, ghost_vel)
+        local s2 = emit_drum_voice_measure(md.v2, md.m_units, md.beats, md.spec.num, md.spec.denom, ghost_vel)
+        v1_lines[#v1_lines + 1] = prefix .. s1 .. " |"
+        v2_lines[#v2_lines + 1] = s2 .. " |"
+      end
+      active_bar_count = active_bar_count + 1
+      idx = idx + 1
+    end
+  end
+
+  local geom = M.compute_safe_layout(measures, active_bar_count, {
+    staff_size = opts.staff_size or 18,
+    dpi = opts.dpi or 175,
+    paper_width_mm = opts.paper_width_mm or 210,
+    layout_mode = opts.layout_mode,
+    for_pdf_export = opts.for_pdf_export,
+    show_header = opts.show_header,
+    staff_count = 1.0,
+  })
+  geom.score_start_qn = measures[1].qn_start
+  geom.score_end_qn = measures[n_meas].qn_end
+
+  local preamble = string.format([[
+#(define custom-kit-style
+  '(
+%s
+  ))
+]], emit_style_alist(style_key))
+
+  local layout_ctx = [[
+  \context {
+    \DrumStaff
+    \consists "Merge_rests_engraver"
+    drumStyleTable = #(alist->hash-table custom-kit-style)
+    \override Stem.details.beamed-lengths = #'(3.2 3.2 3.4)
+  }
+]]
+
+  local body = string.format([[
+  \new DrumStaff <<
+    \new DrumVoice {
+      \voiceOne
+      \drummode {
+      %s
+      }
+    }
+    \new DrumVoice {
+      \voiceTwo
+      \drummode {
+      %s
+      }
+    }
+  >>]], table.concat(v1_lines, "\n      "), table.concat(v2_lines, "\n      "))
+
+  local doc_opts = {
+    for_pdf_export = opts.for_pdf_export,
+    emit_sync = opts.emit_sync,
+    show_header = opts.show_header,
+    layout_mode = opts.layout_mode,
+    title = opts.title or "Drum Score",
+    subtitle = opts.subtitle or part.name or "",
+    first_bar_num = measures[1].index or 1,
+  }
+  return wrap_lilypond_document(body, geom, preamble, layout_ctx, doc_opts), geom
+end
+
+local function build_measure_specs(measures)
+  local m_specs = {}
+  for i = 1, #measures do
+    local m = measures[i]
+    local m_units = math.max(1, math.floor((m.qn_end - m.qn_start) * 8.0 + 0.5))
+    local beats, beat_struct = beat_boundaries(m.num, m.denom, m_units)
+    m_specs[i] = {
+      spec = m,
+      m_units = m_units,
+      beats = beats,
+      beat_struct = beat_struct,
+    }
+  end
+  return m_specs
+end
+
+local function build_fretted_lilypond(measures, part, opts, is_bass)
+  local notes = part.notes or {}
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local compress_rests = (opts.compress_rests ~= false)
+  local m_specs = build_measure_specs(measures)
+  local key_info = M.detect_key(notes, opts.key_sig)
+  local prefer_flats = key_info.flats
+
+  local tuning_spec = is_bass
+    and (BASS_TUNING_BY_ID[opts.bass_tuning or "bass_4"] or M.BASS_TUNINGS[1])
+    or  (GUITAR_TUNING_BY_ID[opts.guitar_tuning or "standard"] or M.GUITAR_TUNINGS[1])
+  local capo = is_bass and 0 or (tonumber(opts.capo) or 0)
+  local view = is_bass and (opts.bass_view or "staff_tab") or (opts.guitar_view or "staff_tab")
+  local chords_mode = opts.chords_mode or (is_bass and "off" or "names")
+
+  local staff_slices = quantize_pitched_stream(m_specs, notes, grid_div, { measures = measures })
+  local min_tab_pitch = tuning_spec.pitches[1] + capo
+  local tab_slices = (capo > 0)
+    and quantize_pitched_stream(m_specs, notes, grid_div, { measures = measures, min_pitch = min_tab_pitch })
+    or staff_slices
+
+  local can_compress = {}
+  for i = 1, #m_specs do
+    can_compress[i] = (#staff_slices[i] == 0)
+  end
+
+  local staff_ly, active_bars = emit_pitched_measures(m_specs, staff_slices, {
+    prefer_flats = prefer_flats,
+    allow_dead_notes = true,
+    allow_accents = true,
+    key_ly = key_info.ly,
+    emit_tempo = true,
+    compress_rests = compress_rests,
+    can_compress_bar = can_compress,
+  })
+
+  local tab_ly = (capo > 0)
+    and select(1, emit_pitched_measures(m_specs, tab_slices, {
+      prefer_flats = prefer_flats,
+      allow_dead_notes = true,
+      allow_accents = true,
+      key_ly = key_info.ly,
+      emit_tempo = (view == "tab_only"),
+      compress_rests = compress_rests,
+      can_compress_bar = can_compress,
+    }))
+    or staff_ly
+
+  local staff_blocks = {}
+  local staff_count = 0
+
+  if chords_mode == "names" or chords_mode == "fretboards" then
+    local chord_ly = build_chord_track_ly(m_specs, notes, can_compress, {
+      prefer_flats = prefer_flats,
+      compress_rests = compress_rests,
+    })
+    staff_blocks[#staff_blocks + 1] = string.format([[
+    \new ChordNames {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+    staff_count = staff_count + 0.45
+    if (not is_bass) and chords_mode == "fretboards" then
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new FretBoards {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+      staff_count = staff_count + 0.85
+    end
+  end
+
+  local tuning_ly = format_string_tuning(tuning_spec.pitches, capo, prefer_flats)
+  local clef_name = is_bass and "bass_8" or "treble_8"
+
+  local group_staves = {}
+  if view == "staff_tab" or view == "staff_only" then
+    group_staves[#group_staves + 1] = string.format([[
+      \new Staff \with {
+        \omit StringNumber
+      } {
+        \clef "%s"
+      %s
+      }]], clef_name, staff_ly)
+    staff_count = staff_count + 1.0
+  end
+
+  if view == "staff_tab" or view == "tab_only" then
+    group_staves[#group_staves + 1] = string.format([[
+      \new TabStaff \with {
+        stringTunings = %s
+      } {
+        \tabFullNotation
+      %s
+      }]], tuning_ly, tab_ly)
+    staff_count = staff_count + 1.15
+  end
+
+  if #group_staves > 1 then
+    staff_blocks[#staff_blocks + 1] = "    \\new StaffGroup <<\n" .. table.concat(group_staves, "\n") .. "\n    >>"
+  else
+    staff_blocks[#staff_blocks + 1] = group_staves[1]
+  end
+
+  local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
+  local preamble = ((not is_bass) and chords_mode == "fretboards")
+    and '\\include "predefined-guitar-fretboards.ly"\n'
+    or ""
+
+  local subtitle_parts = { part.name or (is_bass and "Bass" or "Guitar"), tuning_spec.label }
+  if capo > 0 then
+    local capo_lbl = M.CAPO_OPTIONS[capo + 1] and M.CAPO_OPTIONS[capo + 1].label or ("Capo " .. capo)
+    subtitle_parts[#subtitle_parts + 1] = capo_lbl
+  end
+
+  local geom = M.compute_safe_layout(measures, active_bars, {
+    staff_size = opts.staff_size or 18,
+    dpi = opts.dpi or 175,
+    paper_width_mm = opts.paper_width_mm or 210,
+    layout_mode = opts.layout_mode,
+    for_pdf_export = opts.for_pdf_export,
+    show_header = opts.show_header,
+    staff_count = staff_count,
+  })
+  geom.score_start_qn = measures[1].qn_start
+  geom.score_end_qn = measures[#measures].qn_end
+
+  local doc_opts = {
+    for_pdf_export = opts.for_pdf_export,
+    emit_sync = opts.emit_sync,
+    show_header = opts.show_header or (capo > 0 and opts.for_pdf_export),
+    layout_mode = opts.layout_mode,
+    title = opts.title or (is_bass and "Bass Score" or "Guitar Score"),
+    subtitle = table.concat(subtitle_parts, " | "),
+    first_bar_num = measures[1].index or 1,
+  }
+
+  return wrap_lilypond_document(body, geom, preamble, "", doc_opts), geom
+end
+
+local function build_keyboards_lilypond(measures, parts, opts)
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local compress_rests = (opts.compress_rests ~= false)
+  local split_pitch = tonumber(opts.split_pitch) or 60
+  local kb_layout = opts.kb_layout or "multi_part"
+  local chords_mode = opts.chords_mode or "off"
+  local m_specs = build_measure_specs(measures)
+
+  local all_notes = {}
+  for _, p in ipairs(parts) do
+    for _, n in ipairs(p.notes or {}) do
+      all_notes[#all_notes + 1] = n
+    end
+  end
+
+  local key_info = M.detect_key(all_notes, opts.key_sig)
+  local prefer_flats = key_info.flats
+
+  local effective_parts = parts
+  if kb_layout == "merge_grand" and #parts > 1 then
+    local names = {}
+    for _, p in ipairs(parts) do names[#names + 1] = p.name or "Keys" end
+    effective_parts = {
+      {
+        id = "merged_kb",
+        name = table.concat(names, " + "),
+        notes = all_notes,
+        staff_mode = "grand",
+      },
+    }
+  end
+
+  local part_streams = {}
+  local can_compress = {}
+  for i = 1, #m_specs do can_compress[i] = true end
+
+  for p_idx, p in ipairs(effective_parts) do
+    local pnotes = p.notes or {}
+    local rh_notes, lh_notes = {}, {}
+    for _, n in ipairs(pnotes) do
+      if (n.pitch or 60) >= split_pitch then
+        rh_notes[#rh_notes + 1] = n
+      else
+        lh_notes[#lh_notes + 1] = n
+      end
+    end
+
+    local mode = p.staff_mode or "auto"
+    local is_grand = (mode == "grand")
+      or (#effective_parts == 1 and mode == "auto")
+      or (mode == "auto" and #rh_notes > 0 and #lh_notes > 0)
+
+    local entry = {
+      part = p,
+      is_grand = is_grand,
+      single_clef = (mode == "bass" or (mode == "auto" and #rh_notes == 0 and #lh_notes > 0)) and "bass" or "treble",
+    }
+
+    if is_grand then
+      entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures })
+      entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures })
+      for i = 1, #m_specs do
+        if #entry.rh_slices[i] > 0 or #entry.lh_slices[i] > 0 then
+          can_compress[i] = false
+        end
+      end
+    else
+      entry.single_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+      for i = 1, #m_specs do
+        if #entry.single_slices[i] > 0 then
+          can_compress[i] = false
+        end
+      end
+    end
+
+    part_streams[p_idx] = entry
+  end
+
+  local staff_blocks = {}
+  local staff_count = 0
+  local active_bars = #m_specs
+
+  if chords_mode == "names" then
+    local chord_ly = build_chord_track_ly(m_specs, all_notes, can_compress, {
+      prefer_flats = prefer_flats,
+      compress_rests = compress_rests,
+    })
+    staff_blocks[#staff_blocks + 1] = string.format([[
+    \new ChordNames {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+    staff_count = staff_count + 0.45
+  end
+
+  local show_names = (#effective_parts > 1)
+  local inner_staves = {}
+
+  for p_idx, entry in ipairs(part_streams) do
+    local emit_tempo = (p_idx == 1)
+    local inst_with = show_names and string.format(
+      '\n        instrumentName = "%s"\n        shortInstrumentName = "%s"\n      ',
+      escape_ly_string(entry.part.name or ("Keys " .. p_idx)),
+      escape_ly_string(shorten_name(entry.part.name or ("K" .. p_idx)))
+    ) or ""
+
+    if entry.is_grand then
+      local rh_ly, ab = emit_pitched_measures(m_specs, entry.rh_slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      local lh_ly = select(1, emit_pitched_measures(m_specs, entry.lh_slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = false,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      }))
+      inner_staves[#inner_staves + 1] = string.format([[
+      \new PianoStaff \with {%s} <<
+        \new Staff {
+          \clef "treble"
+      %s
+        }
+        \new Staff {
+          \clef "bass"
+      %s
+        }
+      >>]], inst_with, rh_ly, lh_ly)
+      staff_count = staff_count + 2.0
+    else
+      local s_ly, ab = emit_pitched_measures(m_specs, entry.single_slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      inner_staves[#inner_staves + 1] = string.format([[
+      \new Staff \with {%s} {
+        \clef "%s"
+      %s
+      }]], inst_with, entry.single_clef, s_ly)
+      staff_count = staff_count + 1.0
+    end
+  end
+
+  if #inner_staves > 1 then
+    staff_blocks[#staff_blocks + 1] = "    \\new StaffGroup <<\n" .. table.concat(inner_staves, "\n") .. "\n    >>"
+  else
+    staff_blocks[#staff_blocks + 1] = inner_staves[1]
+  end
+
+  local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
+  local geom = M.compute_safe_layout(measures, active_bars, {
+    staff_size = opts.staff_size or (show_names and 16 or 18),
+    dpi = opts.dpi or 175,
+    paper_width_mm = opts.paper_width_mm or 210,
+    layout_mode = opts.layout_mode,
+    for_pdf_export = opts.for_pdf_export,
+    show_header = opts.show_header,
+    staff_count = staff_count,
+  })
+  geom.score_start_qn = measures[1].qn_start
+  geom.score_end_qn = measures[#measures].qn_end
+
+  local part_names = {}
+  for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name or "Keys" end
+
+  local doc_opts = {
+    for_pdf_export = opts.for_pdf_export,
+    emit_sync = opts.emit_sync,
+    show_header = opts.show_header,
+    layout_mode = opts.layout_mode,
+    title = opts.title or "Keyboard Score",
+    subtitle = opts.subtitle or table.concat(part_names, ", "),
+    first_bar_num = measures[1].index or 1,
+    indent_mm = show_names and 18 or 0,
+    short_indent_mm = show_names and 12 or 0,
+  }
+
+  return wrap_lilypond_document(body, geom, "", "", doc_opts), geom
+end
+
+local function build_vocals_lilypond(measures, parts, opts)
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local compress_rests = (opts.compress_rests ~= false)
+  local chords_mode = opts.chords_mode or "off"
+  local vocal_clef_opt = opts.vocal_clef or "auto"
+  local m_specs = build_measure_specs(measures)
+
+  local all_notes = {}
+  for _, p in ipairs(parts) do
+    for _, n in ipairs(p.notes or {}) do
+      all_notes[#all_notes + 1] = n
+    end
+  end
+
+  local key_info = M.detect_key(all_notes, opts.key_sig)
+  local prefer_flats = key_info.flats
+
+  local can_compress = {}
+  for i = 1, #m_specs do can_compress[i] = true end
+
+  local part_data = {}
+  for p_idx, p in ipairs(parts) do
+    local slices, events = quantize_pitched_stream(m_specs, p.notes or {}, grid_div, { measures = measures })
+    for i = 1, #m_specs do
+      if #slices[i] > 0 then can_compress[i] = false end
+    end
+    part_data[p_idx] = {
+      part = p,
+      slices = slices,
+      events = events,
+      clef = detect_vocal_clef(p.notes, vocal_clef_opt),
+      lyrics_ly = build_lyrics_ly(events, p.lyrics),
+    }
+  end
+
+  local staff_blocks = {}
+  local staff_count = 0
+  local active_bars = #m_specs
+
+  if chords_mode == "names" then
+    local chord_ly = build_chord_track_ly(m_specs, all_notes, can_compress, {
+      prefer_flats = prefer_flats,
+      compress_rests = compress_rests,
+    })
+    staff_blocks[#staff_blocks + 1] = string.format([[
+    \new ChordNames {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+    staff_count = staff_count + 0.45
+  end
+
+  local show_names = (#parts > 1)
+  local inner_staves = {}
+
+  for p_idx, pd in ipairs(part_data) do
+    local v_ly, ab = emit_pitched_measures(m_specs, pd.slices, {
+      prefer_flats = prefer_flats,
+      allow_accents = true,
+      key_ly = key_info.ly,
+      emit_tempo = (p_idx == 1),
+      compress_rests = compress_rests,
+      can_compress_bar = can_compress,
+    })
+    if p_idx == 1 then active_bars = ab end
+    local v_id = "vocal_" .. tostring(p_idx)
+    local inst_with = show_names and string.format(
+      '\n        instrumentName = "%s"\n        shortInstrumentName = "%s"\n      ',
+      escape_ly_string(pd.part.name or ("Vocal " .. p_idx)),
+      escape_ly_string(shorten_name(pd.part.name or ("V" .. p_idx)))
+    ) or ""
+
+    local lyrics_block = ""
+    if pd.lyrics_ly then
+      lyrics_block = string.format('\n      \\new Lyrics \\lyricsto "%s" {\n        %s\n      }', v_id, pd.lyrics_ly)
+      staff_count = staff_count + 0.45
+    end
+
+    inner_staves[#inner_staves + 1] = string.format([[
+      \new Staff \with {%s} {
+        \clef "%s"
+        \new Voice = "%s" {
+          \autoBeamOff
+      %s
+        }
+      }%s]], inst_with, pd.clef, v_id, v_ly, lyrics_block)
+    staff_count = staff_count + 1.0
+  end
+
+  if #inner_staves > 1 then
+    staff_blocks[#staff_blocks + 1] = "    \\new ChoirStaff <<\n" .. table.concat(inner_staves, "\n") .. "\n    >>"
+  else
+    staff_blocks[#staff_blocks + 1] = inner_staves[1]
+  end
+
+  local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
+  local geom = M.compute_safe_layout(measures, active_bars, {
+    staff_size = opts.staff_size or (show_names and 16 or 18),
+    dpi = opts.dpi or 175,
+    paper_width_mm = opts.paper_width_mm or 210,
+    layout_mode = opts.layout_mode,
+    for_pdf_export = opts.for_pdf_export,
+    show_header = opts.show_header,
+    staff_count = staff_count,
+  })
+  geom.score_start_qn = measures[1].qn_start
+  geom.score_end_qn = measures[#measures].qn_end
+
+  local part_names = {}
+  for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name or "Vocal" end
+
+  local doc_opts = {
+    for_pdf_export = opts.for_pdf_export,
+    emit_sync = opts.emit_sync,
+    show_header = opts.show_header,
+    layout_mode = opts.layout_mode,
+    title = opts.title or "Vocal Score",
+    subtitle = opts.subtitle or table.concat(part_names, ", "),
+    first_bar_num = measures[1].index or 1,
+    indent_mm = show_names and 18 or 0,
+    short_indent_mm = show_names and 12 or 0,
+  }
+
+  return wrap_lilypond_document(body, geom, "", "", doc_opts), geom
+end
+
+function M.build_lilypond(measures, parts_or_notes, opts)
+  opts = opts or {}
+  if not measures or #measures == 0 then
+    measures = { { index = 1, qn_start = 0, qn_end = 4, num = 4, denom = 4, tempo = 120 } }
+  end
+  local parts = normalize_parts(parts_or_notes, opts)
+  local inst = opts.instrument or "drums"
+
+  if inst == "guitar" then
+    return build_fretted_lilypond(measures, parts[1], opts, false)
+  elseif inst == "bass" then
+    return build_fretted_lilypond(measures, parts[1], opts, true)
+  elseif inst == "keyboards" then
+    return build_keyboards_lilypond(measures, parts, opts)
+  elseif inst == "vocals" then
+    return build_vocals_lilypond(measures, parts, opts)
+  end
+  return build_drums_lilypond(measures, parts[1], opts)
+end
+
+function M.parse_sync_log(log_text, geom)
+  geom = geom or {}
+  local staff_size = geom.staff_size or 18
+  local dpi = geom.dpi or 175
+  local left_mm = geom.left_margin_mm or 6
+  local top_mm = geom.top_margin_mm or 4
+  local start_qn = geom.score_start_qn or 0
+
+  local ss_mm = (staff_size / 4.0) * (25.4 / 72.27)
+  local px_per_mm = dpi / 25.4
+  local ss_px = ss_mm * px_per_mm
+  local left_px = left_mm * px_per_mm
+  local top_px = top_mm * px_per_mm
+
+  local sys_by_addr = {}
+  local systems = {}
+  local raw_cols = {}
+
+  for line in (log_text or ""):gmatch("[^\r\n]+") do
+    if line:sub(1, 9) == "SYNC_SYS\t" then
+      local idx_s, addr, xoff_s, conf_s, y0_s, y1_s =
+        line:match("^SYNC_SYS\t(%d+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)")
+      if idx_s then
+        local idx = tonumber(idx_s)
+        local xoff = tonumber(xoff_s) or 0
+        local conf = tonumber(conf_s) or 0
+        local y0 = tonumber(y0_s) or -10
+        local y1 = tonumber(y1_s) or 0
+        local y_ref = top_px + conf * ss_px
+        local sys = {
+          sid = idx,
+          addr = addr,
+          xoff_px = left_px + xoff * ss_px,
+          y_top_px = y_ref - y1 * ss_px,
+          y_bot_px = y_ref - y0 * ss_px,
+          cols = {},
+        }
+        systems[#systems + 1] = sys
+        sys_by_addr[addr] = sys
+      end
+    elseif line:sub(1, 7) == "SYNC_X\t" then
+      local addr, num_s, den_s, x_s, nonmus_s =
+        line:match("^SYNC_X\t(%S+)\t(%-?%d+)\t(%d+)\t(%S+)\t(%d+)")
+      if addr then
+        raw_cols[#raw_cols + 1] = {
+          addr = addr,
+          num = tonumber(num_s),
+          den = tonumber(den_s),
+          x_rel = tonumber(x_s) or 0,
+          nonmus = tonumber(nonmus_s) == 1,
+        }
+      end
+    end
+  end
+
+  table.sort(systems, function(a, b) return a.sid < b.sid end)
+
+  for _, rc in ipairs(raw_cols) do
+    local sys = sys_by_addr[rc.addr]
+    if sys and rc.den and rc.den > 0 then
+      local qn = start_qn + (rc.num / rc.den) * 4.0
+      local x_px = sys.xoff_px + rc.x_rel * ss_px
+      sys.cols[#sys.cols + 1] = { qn = qn, x_px = x_px, nonmus = rc.nonmus }
+    end
+  end
+
+  for _, sys in ipairs(systems) do
+    table.sort(sys.cols, function(a, b)
+      if math.abs(a.qn - b.qn) > 1e-6 then return a.qn < b.qn end
+      return a.x_px < b.x_px
+    end)
+
+    local max_qn = sys.cols[#sys.cols] and sys.cols[#sys.cols].qn or start_qn
+    local min_qn = sys.cols[1] and sys.cols[1].qn or start_qn
+
+    local dedup = {}
+    for _, c in ipairs(sys.cols) do
+      local prev = dedup[#dedup]
+      if prev and math.abs(prev.qn - c.qn) < 1e-5 then
+        local is_end = math.abs(c.qn - max_qn) < 1e-5 and (max_qn > min_qn + 1e-5)
+        if is_end then
+          if c.x_px > prev.x_px then dedup[#dedup] = c end
+        else
+          if (not c.nonmus and prev.nonmus) or (c.nonmus == prev.nonmus and c.x_px > prev.x_px) then
+            dedup[#dedup] = c
+          end
+        end
+      else
+        dedup[#dedup + 1] = c
+      end
+    end
+
+    sys.cols = dedup
+    sys.qn_start = dedup[1] and dedup[1].qn or start_qn
+    sys.qn_end = dedup[#dedup] and dedup[#dedup].qn or sys.qn_start
+    sys.x_min_px = dedup[1] and dedup[1].x_px or sys.xoff_px
+    sys.x_max_px = dedup[#dedup] and dedup[#dedup].x_px or sys.xoff_px
+  end
+
+  for i = 1, #systems - 1 do
+    if systems[i].qn_end < systems[i + 1].qn_start - 1e-5 then
+      systems[i].qn_end = systems[i + 1].qn_start
+    end
+  end
+
+  return {
+    systems = systems,
+    score_start_qn = start_qn,
+    score_end_qn = geom.score_end_qn or (systems[#systems] and systems[#systems].qn_end or start_qn),
+    dpi = dpi,
+  }
+end
+
+function M.qn_to_pixel(sync_map, qn)
+  if not sync_map or not sync_map.systems or #sync_map.systems == 0 then return nil end
+  local systems = sync_map.systems
+  local target_sys = systems[#systems]
+
+  if qn <= systems[1].qn_start then
+    target_sys = systems[1]
+    return {
+      sid = target_sys.sid,
+      x_px = target_sys.cols[1] and target_sys.cols[1].x_px or target_sys.x_min_px,
+      y_top_px = target_sys.y_top_px,
+      y_bot_px = target_sys.y_bot_px,
+    }
+  end
+
+  for i = 1, #systems do
+    local s = systems[i]
+    local is_last = (i == #systems)
+    if (qn >= s.qn_start - 1e-6) and (qn < s.qn_end - 1e-6 or is_last) then
+      target_sys = s
+      break
+    end
+  end
+
+  local cols = target_sys.cols
+  if #cols == 0 then
+    return {
+      sid = target_sys.sid,
+      x_px = target_sys.x_min_px,
+      y_top_px = target_sys.y_top_px,
+      y_bot_px = target_sys.y_bot_px,
+    }
+  end
+  if #cols == 1 or qn <= cols[1].qn then
+    return {
+      sid = target_sys.sid,
+      x_px = cols[1].x_px,
+      y_top_px = target_sys.y_top_px,
+      y_bot_px = target_sys.y_bot_px,
+    }
+  end
+  if qn >= cols[#cols].qn then
+    return {
+      sid = target_sys.sid,
+      x_px = cols[#cols].x_px,
+      y_top_px = target_sys.y_top_px,
+      y_bot_px = target_sys.y_bot_px,
+    }
+  end
+
+  local lo, hi = 1, #cols - 1
+  while lo <= hi do
+    local mid = (lo + hi) // 2
+    if qn < cols[mid].qn then
+      hi = mid - 1
+    elseif qn > cols[mid + 1].qn then
+      lo = mid + 1
+    else
+      lo = mid
+      break
+    end
+  end
+  local idx = math.min(math.max(lo, 1), #cols - 1)
+  local c0, c1 = cols[idx], cols[idx + 1]
+  local dq = c1.qn - c0.qn
+  local t = (dq > 1e-6) and ((qn - c0.qn) / dq) or 0.0
+  local x_px = c0.x_px + t * (c1.x_px - c0.x_px)
+
+  return {
+    sid = target_sys.sid,
+    x_px = x_px,
+    y_top_px = target_sys.y_top_px,
+    y_bot_px = target_sys.y_bot_px,
+  }
+end
+
+function M.pixel_to_qn(sync_map, x_px, y_px)
+  if not sync_map or not sync_map.systems or #sync_map.systems == 0 then return nil end
+  local systems = sync_map.systems
+  local best_sys = systems[1]
+  local best_dist = math.huge
+
+  for _, s in ipairs(systems) do
+    local d = 0
+    if y_px < s.y_top_px then
+      d = s.y_top_px - y_px
+    elseif y_px > s.y_bot_px then
+      d = y_px - s.y_bot_px
+    end
+    if d < best_dist then
+      best_dist = d
+      best_sys = s
+    end
+  end
+
+  local cols = best_sys.cols
+  if #cols == 0 then return best_sys.qn_start end
+  if #cols == 1 or x_px <= cols[1].x_px then return cols[1].qn end
+  if x_px >= cols[#cols].x_px then return cols[#cols].qn end
+
+  for i = 1, #cols - 1 do
+    local c0, c1 = cols[i], cols[i + 1]
+    if x_px >= c0.x_px and x_px <= c1.x_px then
+      local dx = c1.x_px - c0.x_px
+      local t = (dx > 1e-6) and ((x_px - c0.x_px) / dx) or 0.0
+      return c0.qn + t * (c1.qn - c0.qn)
+    end
+  end
+
+  return cols[#cols].qn
+end
+
+return M
