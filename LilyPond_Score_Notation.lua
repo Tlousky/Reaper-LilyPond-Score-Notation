@@ -280,9 +280,11 @@ local state = {
   work_dir = make_work_dir(),
 
   instrument = load_pref("instrument", "drums"),
+  custom_multi_track = reaper.GetExtState(EXT_SECTION, "custom_multi_track") == "1",
   pinned_track = nil,
   multi_tracks = {},
   part_staff_modes = {},
+  part_roles = {},
   active_tracks = {},
   active_tracks_label = "",
 
@@ -341,7 +343,19 @@ local function save_pref(key, val)
 end
 
 local function is_multi_track_preset(inst)
-  return inst == "keyboards" or inst == "vocals"
+  return inst == "keyboards" or inst == "guitar" or inst == "vocals"
+end
+
+local function is_multi_track_active()
+  return state.custom_multi_track or is_multi_track_preset(state.instrument)
+end
+
+local function effective_track_role(guid)
+  if state.custom_multi_track then
+    local r = state.part_roles[guid]
+    if r and r ~= "" and r ~= "preset" then return r end
+  end
+  return state.instrument
 end
 
 local function get_track_name(track)
@@ -447,7 +461,7 @@ end
 
 local function resolve_target_tracks()
   local inst = state.instrument
-  if is_multi_track_preset(inst) then
+  if is_multi_track_active() then
     local chosen = {}
     local n_tr = reaper.CountTracks(0)
     for i = 0, n_tr - 1 do
@@ -545,7 +559,10 @@ local function compute_state_hash(tracks)
       end
       midi_hash = (ok and tostring(th) or "") .. "#" .. table.concat(item_bounds, ",")
     end
-    t_hashes[#t_hashes + 1] = guid .. ":" .. (state.part_staff_modes[guid] or "auto") .. ":" .. midi_hash
+    t_hashes[#t_hashes + 1] = guid
+      .. ":" .. (state.part_staff_modes[guid] or "auto")
+      .. ":" .. (state.custom_multi_track and (state.part_roles[guid] or "preset") or "preset")
+      .. ":" .. midi_hash
   end
 
   local ts_hash = ""
@@ -556,6 +573,7 @@ local function compute_state_hash(tracks)
 
   return table.concat({
     state.instrument,
+    state.custom_multi_track and "1" or "0",
     table.concat(t_hashes, ";;"),
     state.scope,
     ts_hash,
@@ -589,10 +607,12 @@ local function collect_project_data(tracks)
   local max_end_sec = 0.0
   local parts = {}
   local total_notes = 0
-  local need_note_names = (state.instrument == "drums")
-  local need_lyrics = (state.instrument == "vocals")
 
   for t_idx, track in ipairs(tracks) do
+    local guid = get_track_guid(track)
+    local eff_role = effective_track_role(guid)
+    local need_note_names = (eff_role == "drums")
+    local need_lyrics = (eff_role == "vocals")
     local items = {}
     if state.scope == "selected" then
       local n_sel = reaper.CountSelectedMediaItems(0)
@@ -689,7 +709,6 @@ local function collect_project_data(tracks)
       return a.pitch < b.pitch
     end)
 
-    local guid = get_track_guid(track)
     parts[t_idx] = {
       id = "part_" .. tostring(t_idx),
       name = get_track_name(track),
@@ -697,6 +716,7 @@ local function collect_project_data(tracks)
       lyrics = lyrics,
       fx_names = collect_track_fx_names(track),
       staff_mode = state.part_staff_modes[guid] or "auto",
+      instrument = state.custom_multi_track and (state.part_roles[guid] or "preset") or nil,
     }
     total_notes = total_notes + #notes
   end
@@ -1089,11 +1109,28 @@ local function next_staff_mode(cur)
   return "auto"
 end
 
+local function next_part_role(cur)
+  local roles = core.PART_ROLES
+  for idx, r in ipairs(roles) do
+    if r.id == cur then
+      return roles[(idx % #roles) + 1].id
+    end
+  end
+  return "preset"
+end
+
+local function part_role_label(id)
+  for _, r in ipairs(core.PART_ROLES) do
+    if r.id == id then return r.label end
+  end
+  return "Preset"
+end
+
 local function draw_track_selector()
   local ctx = state.ctx
   local inst = state.instrument
 
-  if is_multi_track_preset(inst) then
+  if is_multi_track_active() then
     local sel_cnt = 0
     for _ in pairs(state.multi_tracks) do sel_cnt = sel_cnt + 1 end
     local preview
@@ -1136,12 +1173,21 @@ local function draw_track_selector()
           if new_v then state.multi_tracks[g] = true else state.multi_tracks[g] = nil end
           state.force_rebuild = true
         end
-        if inst == "keyboards" and (new_v or is_on) then
-          ImGui.SameLine(ctx)
-          local cur_m = state.part_staff_modes[g] or "auto"
-          if ImGui.SmallButton(ctx, (STAFF_MODE_LABEL[cur_m] or "Auto") .. "##sm_" .. i) then
-            state.part_staff_modes[g] = next_staff_mode(cur_m)
-            state.force_rebuild = true
+        if new_v or is_on then
+          if state.custom_multi_track then
+            ImGui.SameLine(ctx)
+            local cur_r = state.part_roles[g] or "preset"
+            if ImGui.SmallButton(ctx, part_role_label(cur_r) .. "##pr_" .. i) then
+              state.part_roles[g] = next_part_role(cur_r)
+              state.force_rebuild = true
+            end
+          elseif inst == "keyboards" then
+            ImGui.SameLine(ctx)
+            local cur_m = state.part_staff_modes[g] or "auto"
+            if ImGui.SmallButton(ctx, (STAFF_MODE_LABEL[cur_m] or "Auto") .. "##sm_" .. i) then
+              state.part_staff_modes[g] = next_staff_mode(cur_m)
+              state.force_rebuild = true
+            end
           end
         end
       end
@@ -1187,6 +1233,14 @@ local function draw_toolbar()
 
   ImGui.SameLine(ctx)
   draw_track_selector()
+
+  ImGui.SameLine(ctx)
+  local chg_mt, new_mt = ImGui.Checkbox(ctx, "Custom Multi", state.custom_multi_track)
+  if chg_mt then
+    state.custom_multi_track = new_mt
+    save_pref("custom_multi_track", new_mt and "1" or "0")
+    state.force_rebuild = true
+  end
 
   ImGui.SameLine(ctx)
   draw_combo("##scope", 118, state.scope, SCOPE_OPTIONS, function(v)
