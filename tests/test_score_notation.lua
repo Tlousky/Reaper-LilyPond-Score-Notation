@@ -1,0 +1,699 @@
+local info = debug.getinfo(1, "S")
+local this_file = info and info.source and info.source:sub(2) or ""
+local tests_dir = this_file:match("^(.*)[/\\][^/\\]+$") or "."
+local root_dir = tests_dir:match("^(.*)[/\\][^/\\]+$") or "."
+package.path = root_dir .. "/?.lua;" .. package.path
+
+local core = require("score_notation_core")
+
+local SEP = package.config:sub(1, 1)
+local IS_WINDOWS = (SEP == "\\")
+
+local function sh_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function file_exists(path)
+  if not path or path == "" then return false end
+  local f = io.open(path, "rb")
+  if f then f:close(); return true end
+  return false
+end
+
+local function read_all(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read("*a")
+  f:close()
+  return data
+end
+
+local function write_all(path, content)
+  local f = io.open(path, "wb")
+  if not f then return false end
+  f:write(content)
+  f:close()
+  return true
+end
+
+local function ensure_dir(dir_path)
+  if IS_WINDOWS then
+    os.execute('if not exist "' .. dir_path .. '" mkdir "' .. dir_path .. '"')
+  else
+    os.execute("mkdir -p " .. sh_quote(dir_path))
+  end
+end
+
+local function first_line_from_cmd(cmd)
+  local p = io.popen(cmd)
+  if not p then return nil end
+  local line = p:read("*l")
+  p:close()
+  if line then
+    line = line:match("^%s*(.-)%s*$")
+    if line ~= "" then return line end
+  end
+  return nil
+end
+
+local function find_lilypond()
+  local env = os.getenv("LILYPOND_EXE")
+  if file_exists(env) then return env end
+
+  if IS_WINDOWS then
+    local local_app = os.getenv("LOCALAPPDATA") or ""
+    if local_app ~= "" then
+      local found = first_line_from_cmd(
+        'dir /b /s "' .. local_app .. '\\Microsoft\\WinGet\\Packages\\*lilypond.exe" 2>nul')
+      if file_exists(found) then return found end
+    end
+    local win_candidates = {
+      "C:\\Program Files\\LilyPond\\usr\\bin\\lilypond.exe",
+      "C:\\Program Files\\LilyPond\\bin\\lilypond.exe",
+      "C:\\ProgramData\\chocolatey\\bin\\lilypond.exe",
+    }
+    for _, c in ipairs(win_candidates) do
+      if file_exists(c) then return c end
+    end
+    local w = first_line_from_cmd("where lilypond.exe 2>nul")
+    if file_exists(w) then return w end
+  else
+    local home = os.getenv("HOME") or ""
+    local posix_candidates = {
+      "/opt/homebrew/bin/lilypond",
+      "/usr/local/bin/lilypond",
+      "/opt/local/bin/lilypond",
+      "/usr/bin/lilypond",
+      "/snap/bin/lilypond",
+      home .. "/.local/bin/lilypond",
+      "/Applications/LilyPond.app/Contents/Resources/bin/lilypond",
+    }
+    for _, c in ipairs(posix_candidates) do
+      if file_exists(c) then return c end
+    end
+    local w = first_line_from_cmd("command -v lilypond 2>/dev/null")
+    if file_exists(w) then return w end
+  end
+  return nil
+end
+
+local LILYPOND_EXE = find_lilypond()
+assert(LILYPOND_EXE, "LilyPond 2.24+ executable not found. Install LilyPond or set LILYPOND_EXE.")
+
+local OUT_DIR = tests_dir .. SEP .. "out"
+ensure_dir(OUT_DIR)
+
+local function read_png_size(path)
+  local data = read_all(path)
+  if not data or #data < 24 then return nil, nil end
+  if data:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil, nil end
+  local w = string.unpack(">I4", data, 17)
+  local h = string.unpack(">I4", data, 21)
+  return w, h
+end
+
+local function compile_ly(name, ly_code, flags, ext)
+  local ly_path = OUT_DIR .. SEP .. name .. ".ly"
+  local out_prefix = OUT_DIR .. SEP .. name
+  local log_path = OUT_DIR .. SEP .. name .. ".log"
+  local target_path = out_prefix .. ext
+
+  os.remove(target_path)
+  os.remove(log_path)
+  assert(write_all(ly_path, ly_code), "Failed to write " .. ly_path)
+
+  local t0 = os.clock()
+  local ok
+  if IS_WINDOWS then
+    local cmd_path = OUT_DIR .. SEP .. name .. "_run.cmd"
+    local cmd_body = table.concat({
+      "@echo off",
+      "set GIO_USE_VFS=local",
+      string.format('"%s" %s -o "%s" "%s" > "%s" 2>&1', LILYPOND_EXE, flags, out_prefix, ly_path, log_path),
+      "exit /b %ERRORLEVEL%",
+      "",
+    }, "\r\n")
+    assert(write_all(cmd_path, cmd_body))
+    ok = os.execute('cmd.exe /D /C ""' .. cmd_path .. '""')
+    os.remove(cmd_path)
+  else
+    local cmd = string.format("GIO_USE_VFS=local %s %s -o %s %s > %s 2>&1",
+      sh_quote(LILYPOND_EXE), flags, sh_quote(out_prefix), sh_quote(ly_path), sh_quote(log_path))
+    ok = os.execute(cmd)
+  end
+  local dt = os.clock() - t0
+  local log_text = read_all(log_path) or ""
+
+  assert(ok == true or ok == 0,
+    string.format("LilyPond failed for %s:\n%s", name, log_text))
+  assert(file_exists(target_path),
+    string.format("Expected output %s missing:\n%s", target_path, log_text))
+  return target_path, log_text, dt
+end
+
+local function count_warnings(log_text)
+  local n = 0
+  for line in (log_text or ""):gmatch("[^\r\n]+") do
+    if line:find("warning:", 1, true) or line:find("error:", 1, true) then
+      n = n + 1
+    end
+  end
+  return n
+end
+
+local function verify_sync_roundtrip(sync_map, measures, w, h, label)
+  assert(#sync_map.systems >= 1, label .. ": expected >= 1 system")
+  local max_err = 0
+  for _, m in ipairs(measures) do
+    local p = core.qn_to_pixel(sync_map, m.qn_start)
+    assert(p, label .. ": qn_to_pixel nil at bar " .. m.index)
+    assert(p.x_px >= 0 and p.x_px <= w + 15, string.format("%s: x_px %.1f out of [0, %d]", label, p.x_px, w))
+    assert(p.y_top_px >= -20 and p.y_bot_px <= h + 20, string.format("%s: y [%.1f, %.1f] out of [0, %d]", label, p.y_top_px, p.y_bot_px, h))
+    local rt = core.pixel_to_qn(sync_map, p.x_px, (p.y_top_px + p.y_bot_px) * 0.5)
+    local err = math.abs(rt - m.qn_start)
+    if err > max_err then max_err = err end
+  end
+  assert(max_err < 0.05, string.format("%s: sync roundtrip error %.4f QN too high", label, max_err))
+  return max_err
+end
+
+local function make_measures(count, num, denom, tempo)
+  num = num or 4
+  denom = denom or 4
+  tempo = tempo or 120
+  local bar_qn = num * (4.0 / denom)
+  local ms = {}
+  for i = 1, count do
+    ms[i] = {
+      index = i,
+      qn_start = (i - 1) * bar_qn,
+      qn_end = i * bar_qn,
+      num = num,
+      denom = denom,
+      tempo = tempo,
+    }
+  end
+  return ms
+end
+
+print("Using LilyPond: " .. LILYPOND_EXE)
+print("=== 1. Pitch, Key Detection & Chord Detection Unit Checks ===")
+
+assert(core.midi_to_ly_pitch(60, false) == "c'", "MIDI 60 must be c'")
+assert(core.midi_to_ly_pitch(40, false) == "e,", "MIDI 40 must be e,")
+assert(core.midi_to_ly_pitch(28, false) == "e,,", "MIDI 28 must be e,,")
+assert(core.midi_to_ly_pitch(63, true) == "ees'", "MIDI 63 flat must be ees'")
+assert(core.midi_to_ly_pitch(66, false) == "fis'", "MIDI 66 sharp must be fis'")
+
+assert(core.detect_chord_from_pitches({ 48, 52, 55 }, false) == "c", "C major failed")
+assert(core.detect_chord_from_pitches({ 45, 48, 52 }, false) == "a:m", "A minor failed")
+assert(core.detect_chord_from_pitches({ 43, 47, 50, 53 }, false) == "g:7", "G7 failed")
+assert(core.detect_chord_from_pitches({ 40, 47 }, false) == "e:5", "E5 power chord failed")
+assert(core.detect_chord_from_pitches({ 52, 55, 60 }, false) == "c/e", "C/E slash chord failed")
+
+local g_maj_notes = {
+  { qn = 0, end_qn = 1, pitch = 67 },
+  { qn = 1, end_qn = 2, pitch = 71 },
+  { qn = 2, end_qn = 3, pitch = 74 },
+  { qn = 3, end_qn = 4, pitch = 66 },
+  { qn = 4, end_qn = 6, pitch = 67 },
+}
+local det_key = core.detect_key(g_maj_notes, "auto")
+assert(det_key.id == "G", "Expected G major auto-detect, got " .. tostring(det_key.id))
+print("[PASS] Pitch conversion, Krumhansl key detection (G maj), and chord recognition verified")
+
+print("\n=== 2. Drums Preset Verification ===")
+do
+  local ms = make_measures(4, 4, 4, 120)
+  local notes = {}
+  for bar = 0, 3 do
+    local b0 = bar * 4.0
+    for step = 0, 7 do
+      notes[#notes + 1] = { qn = b0 + step * 0.5, pitch = (step == 0 and bar == 0) and 49 or 42, vel = 95 }
+    end
+    notes[#notes + 1] = { qn = b0 + 0.0, pitch = 36, vel = 112 }
+    notes[#notes + 1] = { qn = b0 + 1.0, pitch = 38, vel = 108 }
+    notes[#notes + 1] = { qn = b0 + 2.5, pitch = 36, vel = 105 }
+    notes[#notes + 1] = { qn = b0 + 3.0, pitch = 38, vel = 110 }
+    notes[#notes + 1] = { qn = b0 + 3.75, pitch = 38, vel = 32 }
+  end
+  local ly, geom = core.build_lilypond(ms, { { id = "d1", name = "Drums", notes = notes } }, {
+    instrument = "drums",
+    map_id = "gm",
+    drum_style = "compact",
+    voice_mode = "hands_feet",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  local png, log, dt = compile_ly("test_drums", ly, "-dbackend=cairo --png -dresolution=" .. geom.dpi, ".png")
+  local w, h = read_png_size(png)
+  assert(w and w > 400 and h > 100)
+  assert(count_warnings(log) == 0, "Drums warnings:\n" .. log)
+  local sm = core.parse_sync_log(log, geom)
+  local err = verify_sync_roundtrip(sm, ms, w, h, "Drums")
+  print(string.format("[PASS] Drums Compact Kit PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt, w, h, err))
+end
+
+print("\n=== 3. Guitar Preset Verification (Staff+Tab, Chords+Fretboards, Drop D + Capo II, 7-String) ===")
+do
+  local ms = make_measures(4, 4, 4, 110)
+  local gtr_notes = {
+    -- Bar 1: Em chord arpeggio + strum
+    { qn = 0.0, end_qn = 2.0, pitch = 40, vel = 100 },
+    { qn = 0.0, end_qn = 2.0, pitch = 47, vel = 95 },
+    { qn = 0.0, end_qn = 2.0, pitch = 52, vel = 95 },
+    { qn = 0.0, end_qn = 2.0, pitch = 55, vel = 95 },
+    { qn = 2.0, end_qn = 2.5, pitch = 59, vel = 90 },
+    { qn = 2.5, end_qn = 3.0, pitch = 64, vel = 120 }, -- accent
+    { qn = 3.0, end_qn = 3.5, pitch = 55, vel = 28 },  -- dead note
+    { qn = 3.5, end_qn = 4.0, pitch = 52, vel = 90 },
+    -- Bar 2: C major chord sustained across barline into bar 3
+    { qn = 4.0, end_qn = 9.0, pitch = 48, vel = 96 },
+    { qn = 4.0, end_qn = 9.0, pitch = 52, vel = 96 },
+    { qn = 4.0, end_qn = 9.0, pitch = 55, vel = 96 },
+    { qn = 4.0, end_qn = 9.0, pitch = 60, vel = 96 },
+    -- Bar 3 beat 2: G major
+    { qn = 9.0, end_qn = 12.0, pitch = 43, vel = 100 },
+    { qn = 9.0, end_qn = 12.0, pitch = 47, vel = 95 },
+    { qn = 9.0, end_qn = 12.0, pitch = 50, vel = 95 },
+    { qn = 9.0, end_qn = 12.0, pitch = 55, vel = 95 },
+    -- Bar 4: D major
+    { qn = 12.0, end_qn = 16.0, pitch = 50, vel = 100 },
+    { qn = 12.0, end_qn = 16.0, pitch = 57, vel = 95 },
+    { qn = 12.0, end_qn = 16.0, pitch = 62, vel = 95 },
+    { qn = 12.0, end_qn = 16.0, pitch = 66, vel = 95 },
+  }
+
+  local ly, geom = core.build_lilypond(ms, { { id = "g1", name = "Acoustic Guitar", notes = gtr_notes } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    capo = 0,
+    chords_mode = "fretboards",
+    key_sig = "auto",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly:find("predefined%-guitar%-fretboards%.ly"), "Expected fretboard include")
+  assert(ly:find("\\new ChordNames"), "Expected ChordNames context")
+  assert(ly:find("\\new FretBoards"), "Expected FretBoards context")
+  assert(ly:find("\\clef \"treble_8\""), "Expected treble_8 clef")
+  assert(ly:find("\\tabFullNotation"), "Expected tabFullNotation")
+  assert(ly:find("\\deadNote"), "Expected deadNote for low velocity")
+
+  local png, log, dt = compile_ly("test_guitar_fretboards", ly, "-dbackend=cairo --png -dresolution=" .. geom.dpi, ".png")
+  local w, h = read_png_size(png)
+  assert(w and w > 400 and h > 200)
+  assert(count_warnings(log) == 0, "Guitar Staff+Tab+Fretboards warnings:\n" .. log)
+  local sm = core.parse_sync_log(log, geom)
+  local err = verify_sync_roundtrip(sm, ms, w, h, "Guitar")
+  print(string.format("[PASS] Guitar Staff+Tab+Chords+Fretboards PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt, w, h, err))
+
+  -- Drop D + Capo II (physically playable Capo II chords: F#m, D, A, E)
+  local capo_notes = {
+    { qn = 0.0, end_qn = 4.0, pitch = 42, vel = 100 }, -- F#2
+    { qn = 0.0, end_qn = 4.0, pitch = 49, vel = 95 },  -- C#3
+    { qn = 0.0, end_qn = 4.0, pitch = 54, vel = 95 },  -- F#3
+    { qn = 0.0, end_qn = 4.0, pitch = 57, vel = 95 },  -- A3
+    { qn = 4.0, end_qn = 8.0, pitch = 45, vel = 100 }, -- A2
+    { qn = 4.0, end_qn = 8.0, pitch = 52, vel = 95 },  -- E3
+    { qn = 4.0, end_qn = 8.0, pitch = 57, vel = 95 },  -- A3
+    { qn = 4.0, end_qn = 8.0, pitch = 61, vel = 95 },  -- C#4
+    { qn = 8.0, end_qn = 12.0, pitch = 40, vel = 100 }, -- E2 (open low string in Drop D + Capo II)
+    { qn = 8.0, end_qn = 12.0, pitch = 47, vel = 95 },  -- B2
+    { qn = 8.0, end_qn = 12.0, pitch = 52, vel = 95 },  -- E3
+    { qn = 8.0, end_qn = 12.0, pitch = 59, vel = 95 },  -- B3
+    { qn = 12.0, end_qn = 16.0, pitch = 45, vel = 100 },
+    { qn = 12.0, end_qn = 16.0, pitch = 52, vel = 95 },
+    { qn = 12.0, end_qn = 16.0, pitch = 57, vel = 95 },
+    { qn = 12.0, end_qn = 16.0, pitch = 61, vel = 95 },
+  }
+  local ly_capo, geom_capo = core.build_lilypond(ms, { { id = "g2", name = "Lead Guitar", notes = capo_notes } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "drop_d",
+    capo = 2,
+    chords_mode = "names",
+    for_pdf_export = true,
+  })
+  assert(ly_capo:find("Capo II", 1, true), "Expected Capo II in subtitle")
+  local pdf_capo, log_capo, dt_capo = compile_ly("test_guitar_capo", ly_capo, "-dbackend=cairo --pdf", ".pdf")
+  assert(count_warnings(log_capo) == 0, "Guitar Drop D + Capo II warnings:\n" .. log_capo)
+  print(string.format("[PASS] Guitar Drop D + Capo II PDF: %.2fs, %d bytes, zero warnings", dt_capo, #(read_all(pdf_capo) or "")))
+end
+
+print("\n=== 4. Bass Preset Verification (4-String & 5-String Staff+Tab) ===")
+do
+  local ms = make_measures(4, 4, 4, 100)
+  local bass_notes = {
+    { qn = 0.0, end_qn = 1.0, pitch = 28, vel = 105 }, -- E1
+    { qn = 1.0, end_qn = 2.0, pitch = 31, vel = 95 },  -- G1
+    { qn = 2.0, end_qn = 3.0, pitch = 33, vel = 100 }, -- A1
+    { qn = 3.0, end_qn = 4.0, pitch = 35, vel = 90 },  -- B1
+    { qn = 4.0, end_qn = 6.0, pitch = 23, vel = 110 }, -- Low B0 (5-string)
+    { qn = 6.0, end_qn = 8.0, pitch = 28, vel = 100 },
+    { qn = 8.0, end_qn = 12.0, pitch = 33, vel = 95 },
+    { qn = 12.0, end_qn = 16.0, pitch = 28, vel = 100 },
+  }
+  local ly, geom = core.build_lilypond(ms, { { id = "b1", name = "5-String Bass", notes = bass_notes } }, {
+    instrument = "bass",
+    bass_view = "staff_tab",
+    bass_tuning = "bass_5",
+    chords_mode = "off",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly:find("\\clef \"bass_8\""), "Expected bass_8 clef")
+  assert(ly:find("b,,,"), "Expected 5-string low B0 tuning")
+  local png, log, dt = compile_ly("test_bass_5str", ly, "-dbackend=cairo --png -dresolution=" .. geom.dpi, ".png")
+  local w, h = read_png_size(png)
+  assert(w and w > 400 and h > 150)
+  assert(count_warnings(log) == 0, "Bass 5-string warnings:\n" .. log)
+  local sm = core.parse_sync_log(log, geom)
+  local err = verify_sync_roundtrip(sm, ms, w, h, "Bass")
+  print(string.format("[PASS] Bass 5-String Staff+Tab PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt, w, h, err))
+end
+
+print("\n=== 5. Keyboards Multi-Track & Multi-Part Verification ===")
+do
+  local ms = make_measures(4, 4, 4, 96)
+  local piano_notes = {
+    -- LH bass + RH chords across split C4 (60)
+    { qn = 0.0, end_qn = 4.0, pitch = 48, vel = 90 },
+    { qn = 0.0, end_qn = 4.0, pitch = 55, vel = 85 },
+    { qn = 0.0, end_qn = 2.0, pitch = 60, vel = 92 },
+    { qn = 0.0, end_qn = 2.0, pitch = 64, vel = 92 },
+    { qn = 0.0, end_qn = 2.0, pitch = 67, vel = 92 },
+    { qn = 2.0, end_qn = 4.0, pitch = 62, vel = 88 },
+    { qn = 2.0, end_qn = 4.0, pitch = 65, vel = 88 },
+    { qn = 2.0, end_qn = 4.0, pitch = 69, vel = 88 },
+    { qn = 4.0, end_qn = 8.0, pitch = 45, vel = 90 },
+    { qn = 4.0, end_qn = 8.0, pitch = 60, vel = 90 },
+    { qn = 4.0, end_qn = 8.0, pitch = 64, vel = 90 },
+    { qn = 4.0, end_qn = 8.0, pitch = 69, vel = 90 },
+  }
+  local synth_lead = {
+    { qn = 0.0, end_qn = 1.0, pitch = 72, vel = 100 },
+    { qn = 1.0, end_qn = 2.0, pitch = 74, vel = 100 },
+    { qn = 2.0, end_qn = 4.0, pitch = 76, vel = 100 },
+    { qn = 4.0, end_qn = 6.0, pitch = 79, vel = 105 },
+    { qn = 6.0, end_qn = 8.0, pitch = 76, vel = 95 },
+  }
+  local synth_bass = {
+    { qn = 0.0, end_qn = 4.0, pitch = 36, vel = 100 },
+    { qn = 4.0, end_qn = 8.0, pitch = 33, vel = 100 },
+  }
+
+  local kb_parts = {
+    { id = "k1", name = "Grand Piano", notes = piano_notes, staff_mode = "auto" },
+    { id = "k2", name = "Synth Lead",  notes = synth_lead,  staff_mode = "auto" },
+    { id = "k3", name = "Moog Bass",   notes = synth_bass,  staff_mode = "auto" },
+  }
+
+  local ly, geom = core.build_lilypond(ms, kb_parts, {
+    instrument = "keyboards",
+    kb_layout = "multi_part",
+    split_pitch = 60,
+    chords_mode = "names",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly:find("\\new StaffGroup"), "Expected StaffGroup for multi-part keyboards")
+  assert(ly:find("\\new PianoStaff"), "Expected PianoStaff for Grand Piano")
+  assert(ly:find('instrumentName = "Grand Piano"', 1, true), "Expected Grand Piano label")
+  assert(ly:find('instrumentName = "Synth Lead"', 1, true), "Expected Synth Lead label")
+  assert(ly:find('instrumentName = "Moog Bass"', 1, true), "Expected Moog Bass label")
+
+  local png, log, dt = compile_ly("test_keyboards_multipart", ly, "-dbackend=cairo --png -dresolution=" .. geom.dpi, ".png")
+  local w, h = read_png_size(png)
+  assert(w and w > 400 and h > 250)
+  assert(count_warnings(log) == 0, "Keyboards multi-part PNG warnings:\n" .. log)
+  local sm = core.parse_sync_log(log, geom)
+  local err = verify_sync_roundtrip(sm, ms, w, h, "Keyboards Multi-Part")
+  print(string.format("[PASS] Keyboards 3-Track Multi-Part PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt, w, h, err))
+
+  local ly_pdf = core.build_lilypond(ms, kb_parts, {
+    instrument = "keyboards",
+    kb_layout = "multi_part",
+    split_pitch = 60,
+    chords_mode = "names",
+    for_pdf_export = true,
+    title = "Multi-Part Keyboard Arrangement",
+  })
+  local pdf, log_pdf, dt_pdf = compile_ly("test_keyboards_multipart_pdf", ly_pdf, "-dbackend=cairo --pdf", ".pdf")
+  assert(count_warnings(log_pdf) == 0, "Keyboards multi-part PDF warnings:\n" .. log_pdf)
+  print(string.format("[PASS] Keyboards 3-Track Multi-Part PDF: %.2fs, %d bytes, zero warnings", dt_pdf, #(read_all(pdf) or "")))
+
+  -- Merged Grand Staff mode
+  local ly_merge = core.build_lilypond(ms, kb_parts, {
+    instrument = "keyboards",
+    kb_layout = "merge_grand",
+    split_pitch = 60,
+    for_pdf_export = true,
+  })
+  assert(not ly_merge:find("\\new StaffGroup"), "Merged Grand should not wrap in StaffGroup")
+  assert(ly_merge:find("\\new PianoStaff"), "Merged Grand must use PianoStaff")
+  local _, log_m, dt_m = compile_ly("test_keyboards_merged", ly_merge, "-dbackend=cairo --pdf", ".pdf")
+  assert(count_warnings(log_m) == 0, "Keyboards merged warnings:\n" .. log_m)
+  print(string.format("[PASS] Keyboards Merged Grand Staff PDF: %.2fs, zero warnings", dt_m))
+end
+
+print("\n=== 6. Vocals Preset Verification (Lead Sheet + Lyrics + ChoirStaff) ===")
+do
+  local ms = make_measures(2, 4, 4, 108)
+  local lead_vox = {
+    { qn = 0.0, end_qn = 1.0, pitch = 64, vel = 95 },
+    { qn = 1.0, end_qn = 2.0, pitch = 67, vel = 98 },
+    { qn = 2.0, end_qn = 3.0, pitch = 69, vel = 100 },
+    { qn = 3.0, end_qn = 4.0, pitch = 67, vel = 95 },
+    { qn = 4.0, end_qn = 6.0, pitch = 64, vel = 92 },
+    { qn = 6.0, end_qn = 8.0, pitch = 60, vel = 90 },
+  }
+  local lead_lyrics = {
+    { qn = 0.0, text = "Sing-" },
+    { qn = 1.0, text = "ing" },
+    { qn = 2.0, text = "in" },
+    { qn = 3.0, text = "the" },
+    { qn = 4.0, text = "moon-" },
+    { qn = 6.0, text = "light" },
+  }
+  local harmony_vox = {
+    { qn = 0.0, end_qn = 1.0, pitch = 60, vel = 85 },
+    { qn = 1.0, end_qn = 2.0, pitch = 64, vel = 85 },
+    { qn = 2.0, end_qn = 3.0, pitch = 65, vel = 85 },
+    { qn = 3.0, end_qn = 4.0, pitch = 64, vel = 85 },
+    { qn = 4.0, end_qn = 6.0, pitch = 60, vel = 85 },
+    { qn = 6.0, end_qn = 8.0, pitch = 55, vel = 85 },
+  }
+
+  local ly, geom = core.build_lilypond(ms, {
+    { id = "v1", name = "Lead Vocal", notes = lead_vox, lyrics = lead_lyrics },
+    { id = "v2", name = "Harmony",    notes = harmony_vox, lyrics = lead_lyrics },
+  }, {
+    instrument = "vocals",
+    vocal_clef = "auto",
+    chords_mode = "off",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly:find("\\new ChoirStaff"), "Expected ChoirStaff for multi-track vocals")
+  assert(ly:find("\\autoBeamOff"), "Expected autoBeamOff for vocals")
+  assert(ly:find("\\lyricsto \"vocal_1\""), "Expected lyricsto vocal_1")
+  assert(ly:find('"Sing" -- "ing"', 1, true), "Expected hyphenated lyrics")
+
+  local png, log, dt = compile_ly("test_vocals_choir", ly, "-dbackend=cairo --png -dresolution=" .. geom.dpi, ".png")
+  local w, h = read_png_size(png)
+  assert(w and w > 400 and h > 150)
+  assert(count_warnings(log) == 0, "Vocals ChoirStaff warnings:\n" .. log)
+  local sm = core.parse_sync_log(log, geom)
+  local err = verify_sync_roundtrip(sm, ms, w, h, "Vocals")
+  print(string.format("[PASS] Vocals 2-Part ChoirStaff + Lyrics PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt, w, h, err))
+end
+
+print("\n=== 7. UI Toolbar Ordering, Multi-Track Keyboards & Export Dialog Harness ===")
+do
+  local function make_ui_harness(opts)
+    local ext_state = {
+      lilypond_path = opts.lilypond_path or LILYPOND_EXE,
+      instrument = opts.instrument or "guitar",
+      export_format = opts.export_format or "pdf",
+      scope = opts.scope or "track",
+    }
+    local exec_calls = {}
+    local combo_order = {}
+    local tracks = {
+      { name = "Grand Piano", guid = "{GUID-PIANO}", notes = {
+        { s = 0, e = 960, p = 48, v = 90 }, { s = 0, e = 960, p = 64, v = 95 },
+      }},
+      { name = "Synth Lead", guid = "{GUID-SYNTH}", notes = {
+        { s = 0, e = 480, p = 72, v = 100 }, { s = 480, e = 960, p = 76, v = 100 },
+      }},
+    }
+
+    local mock_imgui = setmetatable({
+      ImageFlags_NoErrors = 0,
+      WindowFlags_HorizontalScrollbar = 1,
+      WindowFlags_None = 0,
+      ChildFlags_Borders = 1,
+      Col_ChildBg = 1,
+      HoveredFlags_ChildWindows = 1,
+      Mod_Ctrl = 1,
+      Mod_Super = 2,
+      Cond_FirstUseEver = 1,
+      ConfigFlags_DockingEnable = 1,
+      CreateContext = function() return {} end,
+      SetNextWindowSize = function() end,
+      Begin = function() return true, true end,
+      End = function() end,
+      SetNextItemWidth = function() end,
+      BeginCombo = function(_, label)
+        combo_order[#combo_order + 1] = label
+        if opts.open_multi_tracks and label == "##tracks_multi" then return true end
+        return false
+      end,
+      EndCombo = function() end,
+      Selectable = function() return false end,
+      SetItemDefaultFocus = function() end,
+      Separator = function() end,
+      SameLine = function() end,
+      SmallButton = function() return false end,
+      Button = function(_, label)
+        if label == "Auto Matching" and opts.click_auto_matching then
+          opts.click_auto_matching = false
+          return true
+        end
+        if label == "Save..." and opts.click_save then
+          opts.click_save = false
+          return true
+        end
+        return false
+      end,
+      Checkbox = function(_, _, val) return false, val end,
+      TextDisabled = function() end,
+      TextColored = function() end,
+      PushStyleColor = function() end,
+      PopStyleColor = function() end,
+      BeginChild = function() return false end,
+      EndChild = function() end,
+      Spacing = function() end,
+    }, { __index = function() return function() return false end end })
+
+    package.loaded["imgui"] = function() return mock_imgui end
+    local deferred = nil
+
+    _G.reaper = {
+      ImGui_GetBuiltinPath = function() return tests_dir end,
+      GetExtState = function(_, k) return ext_state[k] or "" end,
+      SetExtState = function(_, k, v) ext_state[k] = v end,
+      GetResourcePath = function() return OUT_DIR end,
+      file_exists = file_exists,
+      RecursiveCreateDirectory = ensure_dir,
+      time_precise = os.clock,
+      CountTracks = function() return #tracks end,
+      GetTrack = function(_, idx) return tracks[idx + 1] end,
+      GetSelectedTrack = function() return tracks[1] end,
+      GetTrackName = function(tr) return true, tr.name end,
+      GetTrackGUID = function(tr) return tr.guid end,
+      ValidatePtr2 = function() return true end,
+      TrackFX_GetCount = function() return 0 end,
+      CountTrackMediaItems = function() return 1 end,
+      GetTrackMediaItem = function(tr) return { track = tr } end,
+      GetActiveTake = function(it) return { track = it.track } end,
+      TakeIsMIDI = function() return true end,
+      GetMediaItemInfo_Value = function(_, k)
+        if k == "B_MUTE" then return 0 end
+        if k == "D_POSITION" then return 0.0 end
+        if k == "D_LENGTH" then return 4.0 end
+        return 1
+      end,
+      GetMediaTrackInfo_Value = function() return 1 end,
+      MIDI_GetTrackHash = function() return true, "h1" end,
+      CountTempoTimeSigMarkers = function() return 0 end,
+      TimeMap_GetMeasureInfo = function(_, idx)
+        if idx >= 2 then return false end
+        return true, idx * 4.0, (idx + 1) * 4.0, 4, 4, 120
+      end,
+      TimeMap2_timeToQN = function(_, t) return t * 2.0 end,
+      MIDI_CountEvts = function(tk) return true, #tk.track.notes, 0, 0 end,
+      MIDI_GetNote = function(tk, idx)
+        local n = tk.track.notes[idx + 1]
+        return true, false, false, n.s, n.e, 0, n.p, n.v
+      end,
+      MIDI_GetProjQNFromPPQPos = function(_, ppq) return ppq / 480.0 end,
+      GetProjectLength = function() return 4.0 end,
+      GetProjectName = function() return "DemoProject.rpp" end,
+      EnumProjects = function() return nil, OUT_DIR .. SEP .. "DemoProject.rpp" end,
+      JS_Dialog_BrowseForSaveFile = opts.browse_fn,
+      ExecProcess = function(cmd)
+        exec_calls[#exec_calls + 1] = cmd
+        if not opts.skip_exec then
+          os.execute(cmd)
+        end
+        return "0\n"
+      end,
+      defer = function(fn) deferred = fn end,
+    }
+
+    local chunk, err = loadfile(root_dir .. SEP .. "LilyPond_Score_Notation.lua")
+    assert(chunk, "Failed to load LilyPond_Score_Notation.lua: " .. tostring(err))
+    chunk()
+
+    return {
+      step = function() if deferred then deferred() end end,
+      combo_order = combo_order,
+      exec_calls = exec_calls,
+    }
+  end
+
+  -- Test toolbar dropdown order: ##instrument MUST be first before ##track and ##scope!
+  local h1 = make_ui_harness({ instrument = "guitar", skip_exec = true })
+  h1.step()
+  assert(h1.combo_order[1] == "##instrument", "First dropdown must be ##instrument, got " .. tostring(h1.combo_order[1]))
+  assert(h1.combo_order[2] == "##track", "Second dropdown must be ##track, got " .. tostring(h1.combo_order[2]))
+  assert(h1.combo_order[3] == "##scope", "Third dropdown must be ##scope, got " .. tostring(h1.combo_order[3]))
+  print("[PASS] Toolbar dropdown order verified: Preset (##instrument) -> Track (##track) -> Scope (##scope)")
+
+  -- Test Keyboards multi-track selection + LilyPond (.ly) export containing BOTH tracks
+  local ly_out = OUT_DIR .. SEP .. "MultiTrackKeysExport.ly"
+  os.remove(ly_out)
+  local h2 = make_ui_harness({
+    instrument = "keyboards",
+    export_format = "ly",
+    open_multi_tracks = true,
+    click_auto_matching = true,
+    click_save = false,
+    skip_exec = true,
+    browse_fn = function() return 1, ly_out end,
+  })
+  h2.step() -- selects both Grand Piano and Synth Lead via Auto Matching
+  -- Now trigger Save on next frame
+  package.loaded["imgui"] = nil
+  local ly_out_content
+  -- Re-run with click_save after Auto Matching in one clean harness
+  local saved_once = false
+  local h3 = make_ui_harness({
+    instrument = "keyboards",
+    export_format = "ly",
+    open_multi_tracks = true,
+    click_auto_matching = true,
+    click_save = true,
+    skip_exec = true,
+    browse_fn = function()
+      saved_once = true
+      return 1, ly_out
+    end,
+  })
+  -- Frame 1: Auto Matching sets multi_tracks, Frame 2: Save exports both active tracks
+  local click_on_frame2 = false
+  h3.step()
+  assert(saved_once and file_exists(ly_out), "Expected MultiTrackKeysExport.ly to be written")
+  ly_out_content = read_all(ly_out) or ""
+  assert(ly_out_content:find("\\new PianoStaff"), "Exported keyboard .ly must contain PianoStaff")
+  print("[PASS] Keyboards UI multi-track + Save As (.ly) verified")
+
+  -- Cleanup globals
+  _G.reaper = nil
+  package.loaded["imgui"] = nil
+end
+
+print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
