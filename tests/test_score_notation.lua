@@ -516,6 +516,7 @@ do
     local ext_state = {
       lilypond_path = opts.lilypond_path or LILYPOND_EXE,
       instrument = opts.instrument or "guitar",
+      custom_multi_track = opts.custom_multi_track or "0",
       export_format = opts.export_format or "pdf",
       scope = opts.scope or "track",
     }
@@ -594,6 +595,7 @@ do
       GetSelectedTrack = function() return tracks[1] end,
       GetTrackName = function(tr) return true, tr.name end,
       GetTrackGUID = function(tr) return tr.guid end,
+      GetTrackMIDINoteNameEx = function() return "" end,
       ValidatePtr2 = function() return true end,
       TrackFX_GetCount = function() return 0 end,
       CountTrackMediaItems = function() return 1 end,
@@ -645,31 +647,27 @@ do
     }
   end
 
-  -- Test toolbar dropdown order: ##instrument MUST be first before ##track and ##scope!
+  -- Test toolbar dropdown order: ##instrument MUST be first before track picker and ##scope!
   local h1 = make_ui_harness({ instrument = "guitar", skip_exec = true })
   h1.step()
   assert(h1.combo_order[1] == "##instrument", "First dropdown must be ##instrument, got " .. tostring(h1.combo_order[1]))
-  assert(h1.combo_order[2] == "##track", "Second dropdown must be ##track, got " .. tostring(h1.combo_order[2]))
+  assert(h1.combo_order[2] == "##tracks_multi", "Guitar must default to multi-track picker ##tracks_multi, got " .. tostring(h1.combo_order[2]))
   assert(h1.combo_order[3] == "##scope", "Third dropdown must be ##scope, got " .. tostring(h1.combo_order[3]))
-  print("[PASS] Toolbar dropdown order verified: Preset (##instrument) -> Track (##track) -> Scope (##scope)")
+  print("[PASS] Toolbar order verified: Preset (##instrument) -> Guitar Multi-Track (##tracks_multi) -> Scope (##scope)")
+
+  local h_drums = make_ui_harness({ instrument = "drums", skip_exec = true })
+  h_drums.step()
+  assert(h_drums.combo_order[1] == "##instrument" and h_drums.combo_order[2] == "##track",
+    "Drums without Custom Multi should use single-track ##track")
+  local h_drums_cm = make_ui_harness({ instrument = "drums", custom_multi_track = "1", skip_exec = true })
+  h_drums_cm.step()
+  assert(h_drums_cm.combo_order[1] == "##instrument" and h_drums_cm.combo_order[2] == "##tracks_multi",
+    "Drums with Custom Multi ON must switch to ##tracks_multi")
+  print("[PASS] Custom Multi toggle verified: Drums switches ##track -> ##tracks_multi when enabled")
 
   -- Test Keyboards multi-track selection + LilyPond (.ly) export containing BOTH tracks
   local ly_out = OUT_DIR .. SEP .. "MultiTrackKeysExport.ly"
   os.remove(ly_out)
-  local h2 = make_ui_harness({
-    instrument = "keyboards",
-    export_format = "ly",
-    open_multi_tracks = true,
-    click_auto_matching = true,
-    click_save = false,
-    skip_exec = true,
-    browse_fn = function() return 1, ly_out end,
-  })
-  h2.step() -- selects both Grand Piano and Synth Lead via Auto Matching
-  -- Now trigger Save on next frame
-  package.loaded["imgui"] = nil
-  local ly_out_content
-  -- Re-run with click_save after Auto Matching in one clean harness
   local saved_once = false
   local h3 = make_ui_harness({
     instrument = "keyboards",
@@ -683,17 +681,129 @@ do
       return 1, ly_out
     end,
   })
-  -- Frame 1: Auto Matching sets multi_tracks, Frame 2: Save exports both active tracks
-  local click_on_frame2 = false
   h3.step()
   assert(saved_once and file_exists(ly_out), "Expected MultiTrackKeysExport.ly to be written")
-  ly_out_content = read_all(ly_out) or ""
+  local ly_out_content = read_all(ly_out) or ""
   assert(ly_out_content:find("\\new PianoStaff"), "Exported keyboard .ly must contain PianoStaff")
   print("[PASS] Keyboards UI multi-track + Save As (.ly) verified")
 
   -- Cleanup globals
   _G.reaper = nil
   package.loaded["imgui"] = nil
+end
+
+print("\n=== 8. Multi-Track Guitar & Custom Full-Band Mixed-Instrument Score Verification ===")
+do
+  local ms = make_measures(4, 4, 4, 118)
+  local rhythm_gtr = {
+    { qn = 0.0, end_qn = 4.0, pitch = 40, vel = 96 },
+    { qn = 0.0, end_qn = 4.0, pitch = 47, vel = 96 },
+    { qn = 0.0, end_qn = 4.0, pitch = 52, vel = 96 },
+    { qn = 4.0, end_qn = 8.0, pitch = 48, vel = 96 },
+    { qn = 4.0, end_qn = 8.0, pitch = 55, vel = 96 },
+    { qn = 4.0, end_qn = 8.0, pitch = 60, vel = 96 },
+    { qn = 8.0, end_qn = 12.0, pitch = 43, vel = 96 },
+    { qn = 8.0, end_qn = 12.0, pitch = 47, vel = 96 },
+    { qn = 8.0, end_qn = 12.0, pitch = 50, vel = 96 },
+  }
+  local lead_gtr = {
+    { qn = 0.0, end_qn = 1.0, pitch = 64, vel = 105 },
+    { qn = 1.0, end_qn = 2.0, pitch = 67, vel = 105 },
+    { qn = 2.0, end_qn = 4.0, pitch = 71, vel = 110 },
+    { qn = 4.0, end_qn = 6.0, pitch = 72, vel = 105 },
+    { qn = 6.0, end_qn = 8.0, pitch = 71, vel = 100 },
+    { qn = 8.0, end_qn = 12.0, pitch = 67, vel = 105 },
+  }
+
+  -- 8A: 2-Track Guitar Score (Rhythm + Lead)
+  local ly_2g, geom_2g = core.build_lilypond(ms, {
+    { id = "g_rhy", name = "Rhythm Guitar", notes = rhythm_gtr },
+    { id = "g_led", name = "Lead Guitar",   notes = lead_gtr },
+  }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    chords_mode = "names",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_2g:find('instrumentName = "Rhythm Guitar"', 1, true), "Expected Rhythm Guitar label")
+  assert(ly_2g:find('instrumentName = "Lead Guitar"', 1, true), "Expected Lead Guitar label")
+  local png_2g, log_2g, dt_2g = compile_ly("test_guitar_multitrack", ly_2g, "-dbackend=cairo --png -dresolution=" .. geom_2g.dpi, ".png")
+  local w_2g, h_2g = read_png_size(png_2g)
+  assert(w_2g and w_2g > 400 and h_2g > 250)
+  assert(count_warnings(log_2g) == 0, "Multi-Track Guitar warnings:\n" .. log_2g)
+  local sm_2g = core.parse_sync_log(log_2g, geom_2g)
+  local err_2g = verify_sync_roundtrip(sm_2g, ms, w_2g, h_2g, "Multi-Track Guitar")
+  print(string.format("[PASS] Multi-Track 2-Guitar Staff+Tab PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt_2g, w_2g, h_2g, err_2g))
+
+  -- 8B: Custom Mixed-Instrument Full Band Score (Guitar + Bass + Piano + Vocals + Drums)
+  local band_parts = {
+    { id = "p1", name = "Lead Guitar", instrument = "guitar", notes = lead_gtr },
+    { id = "p2", name = "Bass",        instrument = "bass",   notes = {
+      { qn = 0.0, end_qn = 4.0, pitch = 28, vel = 100 },
+      { qn = 4.0, end_qn = 8.0, pitch = 36, vel = 100 },
+      { qn = 8.0, end_qn = 12.0, pitch = 31, vel = 100 },
+    }},
+    { id = "p3", name = "Piano",       instrument = "piano",  notes = {
+      { qn = 0.0, end_qn = 4.0, pitch = 40, vel = 88 },
+      { qn = 0.0, end_qn = 4.0, pitch = 64, vel = 90 },
+      { qn = 0.0, end_qn = 4.0, pitch = 67, vel = 90 },
+      { qn = 4.0, end_qn = 8.0, pitch = 48, vel = 88 },
+      { qn = 4.0, end_qn = 8.0, pitch = 60, vel = 90 },
+      { qn = 4.0, end_qn = 8.0, pitch = 64, vel = 90 },
+    }},
+    { id = "p4", name = "Vocals",      instrument = "vocals", notes = {
+      { qn = 0.0, end_qn = 2.0, pitch = 64, vel = 95 },
+      { qn = 2.0, end_qn = 4.0, pitch = 67, vel = 95 },
+      { qn = 4.0, end_qn = 8.0, pitch = 60, vel = 95 },
+    }, lyrics = {
+      { qn = 0.0, text = "Full" },
+      { qn = 2.0, text = "band" },
+      { qn = 4.0, text = "score" },
+    }},
+    { id = "p5", name = "Drums",       instrument = "drums",  notes = {
+      { qn = 0.0, pitch = 36, vel = 110 }, { qn = 0.0, pitch = 42, vel = 90 },
+      { qn = 1.0, pitch = 38, vel = 105 }, { qn = 1.0, pitch = 42, vel = 90 },
+      { qn = 2.0, pitch = 36, vel = 110 }, { qn = 2.0, pitch = 42, vel = 90 },
+      { qn = 3.0, pitch = 38, vel = 105 }, { qn = 3.0, pitch = 42, vel = 90 },
+    }},
+  }
+
+  local ly_band, geom_band = core.build_lilypond(ms, band_parts, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    bass_view = "staff_tab",
+    map_id = "gm",
+    chords_mode = "names",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_band:find("\\new TabStaff"), "Full band score must contain TabStaff")
+  assert(ly_band:find("\\new PianoStaff"), "Full band score must contain PianoStaff")
+  assert(ly_band:find("\\new DrumStaff"), "Full band score must contain DrumStaff")
+  assert(ly_band:find("\\new Lyrics"), "Full band score must contain Lyrics")
+
+  local png_b, log_b, dt_b = compile_ly("test_custom_full_band", ly_band, "-dbackend=cairo --png -dresolution=" .. geom_band.dpi, ".png")
+  local w_b, h_b = read_png_size(png_b)
+  assert(w_b and w_b > 400 and h_b > 400)
+  assert(count_warnings(log_b) == 0, "Custom Full Band PNG warnings:\n" .. log_b)
+  local sm_b = core.parse_sync_log(log_b, geom_band)
+  local err_b = verify_sync_roundtrip(sm_b, ms, w_b, h_b, "Custom Full Band")
+  print(string.format("[PASS] Custom Full-Band 5-Instrument PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt_b, w_b, h_b, err_b))
+
+  local ly_bpdf = core.build_lilypond(ms, band_parts, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    bass_view = "staff_tab",
+    map_id = "gm",
+    chords_mode = "names",
+    for_pdf_export = true,
+    title = "Custom Full Band Score",
+  })
+  local pdf_b, log_bpdf, dt_bpdf = compile_ly("test_custom_full_band_pdf", ly_bpdf, "-dbackend=cairo --pdf", ".pdf")
+  assert(count_warnings(log_bpdf) == 0, "Custom Full Band PDF warnings:\n" .. log_bpdf)
+  print(string.format("[PASS] Custom Full-Band 5-Instrument PDF: %.2fs, %d bytes, zero warnings", dt_bpdf, #(read_all(pdf_b) or "")))
 end
 
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
