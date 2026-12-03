@@ -8,6 +8,17 @@ M.INSTRUMENT_PRESETS = {
   { id = "vocals",    label = "Vocals" },
 }
 
+M.PART_ROLES = {
+  { id = "preset",    label = "Preset" },
+  { id = "guitar",    label = "Guitar" },
+  { id = "bass",      label = "Bass" },
+  { id = "piano",     label = "Piano" },
+  { id = "treble",    label = "Treble" },
+  { id = "bass_clef", label = "Bass Clef" },
+  { id = "vocals",    label = "Vocals" },
+  { id = "drums",     label = "Drums" },
+}
+
 M.GUITAR_VIEWS = {
   { id = "staff_tab",  label = "Staff + Tab" },
   { id = "tab_only",   label = "Tab Only" },
@@ -1467,12 +1478,19 @@ local function build_measure_specs(measures)
   return m_specs
 end
 
-local function build_fretted_lilypond(measures, part, opts, is_bass)
-  local notes = part.notes or {}
+local function build_fretted_lilypond(measures, parts, opts, is_bass)
   local grid_div = (opts.grid_div == 32) and 32 or 16
   local compress_rests = (opts.compress_rests ~= false)
   local m_specs = build_measure_specs(measures)
-  local key_info = M.detect_key(notes, opts.key_sig)
+
+  local all_notes = {}
+  for _, p in ipairs(parts) do
+    for _, n in ipairs(p.notes or {}) do
+      all_notes[#all_notes + 1] = n
+    end
+  end
+
+  local key_info = M.detect_key(all_notes, opts.key_sig)
   local prefer_flats = key_info.flats
 
   local tuning_spec = is_bass
@@ -1481,45 +1499,34 @@ local function build_fretted_lilypond(measures, part, opts, is_bass)
   local capo = is_bass and 0 or (tonumber(opts.capo) or 0)
   local view = is_bass and (opts.bass_view or "staff_tab") or (opts.guitar_view or "staff_tab")
   local chords_mode = opts.chords_mode or (is_bass and "off" or "names")
-
-  local staff_slices = quantize_pitched_stream(m_specs, notes, grid_div, { measures = measures })
   local min_tab_pitch = tuning_spec.pitches[1] + capo
-  local tab_slices = (capo > 0)
-    and quantize_pitched_stream(m_specs, notes, grid_div, { measures = measures, min_pitch = min_tab_pitch })
-    or staff_slices
 
   local can_compress = {}
-  for i = 1, #m_specs do
-    can_compress[i] = (#staff_slices[i] == 0)
+  for i = 1, #m_specs do can_compress[i] = true end
+
+  local part_data = {}
+  for p_idx, p in ipairs(parts) do
+    local pnotes = p.notes or {}
+    local staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+    local tab_slices = (capo > 0)
+      and quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, min_pitch = min_tab_pitch })
+      or staff_slices
+    for i = 1, #m_specs do
+      if #staff_slices[i] > 0 then can_compress[i] = false end
+    end
+    part_data[p_idx] = {
+      part = p,
+      staff_slices = staff_slices,
+      tab_slices = tab_slices,
+    }
   end
-
-  local staff_ly, active_bars = emit_pitched_measures(m_specs, staff_slices, {
-    prefer_flats = prefer_flats,
-    allow_dead_notes = true,
-    allow_accents = true,
-    key_ly = key_info.ly,
-    emit_tempo = true,
-    compress_rests = compress_rests,
-    can_compress_bar = can_compress,
-  })
-
-  local tab_ly = (capo > 0)
-    and select(1, emit_pitched_measures(m_specs, tab_slices, {
-      prefer_flats = prefer_flats,
-      allow_dead_notes = true,
-      allow_accents = true,
-      key_ly = key_info.ly,
-      emit_tempo = (view == "tab_only"),
-      compress_rests = compress_rests,
-      can_compress_bar = can_compress,
-    }))
-    or staff_ly
 
   local staff_blocks = {}
   local staff_count = 0
+  local active_bars = #m_specs
 
   if chords_mode == "names" or chords_mode == "fretboards" then
-    local chord_ly = build_chord_track_ly(m_specs, notes, can_compress, {
+    local chord_ly = build_chord_track_ly(m_specs, all_notes, can_compress, {
       prefer_flats = prefer_flats,
       compress_rests = compress_rests,
     })
@@ -1545,34 +1552,73 @@ local function build_fretted_lilypond(measures, part, opts, is_bass)
 
   local tuning_ly = format_string_tuning(tuning_spec.pitches, capo, prefer_flats)
   local clef_name = is_bass and "bass_8" or "treble_8"
+  local show_names = (#parts > 1)
 
-  local group_staves = {}
-  if view == "staff_tab" or view == "staff_only" then
-    group_staves[#group_staves + 1] = string.format([[
-      \new Staff \with {
-        \omit StringNumber
-      } {
+  for p_idx, pd in ipairs(part_data) do
+    local emit_tempo = (p_idx == 1)
+    local staff_ly, ab = emit_pitched_measures(m_specs, pd.staff_slices, {
+      prefer_flats = prefer_flats,
+      allow_dead_notes = true,
+      allow_accents = true,
+      key_ly = key_info.ly,
+      emit_tempo = emit_tempo,
+      compress_rests = compress_rests,
+      can_compress_bar = can_compress,
+    })
+    if p_idx == 1 then active_bars = ab end
+
+    local tab_ly = (capo > 0 or (view == "tab_only" and emit_tempo))
+      and select(1, emit_pitched_measures(m_specs, pd.tab_slices, {
+        prefer_flats = prefer_flats,
+        allow_dead_notes = true,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = (view == "tab_only" and emit_tempo),
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      }))
+      or staff_ly
+
+    local label = pd.part.name or (is_bass and ("Bass " .. p_idx) or ("Guitar " .. p_idx))
+    local inst_with = show_names and string.format(
+      '\n        instrumentName = "%s"\n        shortInstrumentName = "%s"\n      ',
+      escape_ly_string(label),
+      escape_ly_string(shorten_name(label))
+    ) or ""
+
+    local group_staves = {}
+    if view == "staff_tab" or view == "staff_only" then
+      local s_with = (view == "staff_only" and show_names)
+        and (inst_with .. "        \\omit StringNumber\n      ")
+        or "\n        \\omit StringNumber\n      "
+      group_staves[#group_staves + 1] = string.format([[
+      \new Staff \with {%s} {
         \clef "%s"
       %s
-      }]], clef_name, staff_ly)
-    staff_count = staff_count + 1.0
-  end
+      }]], s_with, clef_name, staff_ly)
+      staff_count = staff_count + 1.0
+    end
 
-  if view == "staff_tab" or view == "tab_only" then
-    group_staves[#group_staves + 1] = string.format([[
-      \new TabStaff \with {
-        stringTunings = %s
-      } {
+    if view == "staff_tab" or view == "tab_only" then
+      local t_with = (view == "tab_only" and show_names)
+        and (inst_with .. "        stringTunings = " .. tuning_ly .. "\n      ")
+        or ("\n        stringTunings = " .. tuning_ly .. "\n      ")
+      group_staves[#group_staves + 1] = string.format([[
+      \new TabStaff \with {%s} {
         \tabFullNotation
       %s
-      }]], tuning_ly, tab_ly)
-    staff_count = staff_count + 1.15
-  end
+      }]], t_with, tab_ly)
+      staff_count = staff_count + 1.15
+    end
 
-  if #group_staves > 1 then
-    staff_blocks[#staff_blocks + 1] = "    \\new StaffGroup <<\n" .. table.concat(group_staves, "\n") .. "\n    >>"
-  else
-    staff_blocks[#staff_blocks + 1] = group_staves[1]
+    if #group_staves > 1 then
+      staff_blocks[#staff_blocks + 1] = string.format(
+        "    \\new StaffGroup \\with {%s} <<\n%s\n    >>",
+        inst_with, table.concat(group_staves, "\n")
+      )
+    else
+      staff_blocks[#staff_blocks + 1] = group_staves[1]
+    end
   end
 
   local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
@@ -1580,14 +1626,16 @@ local function build_fretted_lilypond(measures, part, opts, is_bass)
     and '\\include "predefined-guitar-fretboards.ly"\n'
     or ""
 
-  local subtitle_parts = { part.name or (is_bass and "Bass" or "Guitar"), tuning_spec.label }
+  local part_names = {}
+  for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name or (is_bass and "Bass" or "Guitar") end
+  local subtitle_parts = { table.concat(part_names, ", "), tuning_spec.label }
   if capo > 0 then
     local capo_lbl = M.CAPO_OPTIONS[capo + 1] and M.CAPO_OPTIONS[capo + 1].label or ("Capo " .. capo)
     subtitle_parts[#subtitle_parts + 1] = capo_lbl
   end
 
   local geom = M.compute_safe_layout(measures, active_bars, {
-    staff_size = opts.staff_size or 18,
+    staff_size = opts.staff_size or (show_names and 16 or 18),
     dpi = opts.dpi or 175,
     paper_width_mm = opts.paper_width_mm or 210,
     layout_mode = opts.layout_mode,
@@ -1606,6 +1654,8 @@ local function build_fretted_lilypond(measures, part, opts, is_bass)
     title = opts.title or (is_bass and "Bass Score" or "Guitar Score"),
     subtitle = table.concat(subtitle_parts, " | "),
     first_bar_num = measures[1].index or 1,
+    indent_mm = show_names and 18 or 0,
+    short_indent_mm = show_names and 12 or 0,
   }
 
   return wrap_lilypond_document(body, geom, preamble, "", doc_opts), geom
@@ -1933,6 +1983,475 @@ local function build_vocals_lilypond(measures, parts, opts)
   return wrap_lilypond_document(body, geom, "", "", doc_opts), geom
 end
 
+local function quantize_drum_part(measures, part, opts)
+  local notes = part.notes or {}
+  local map_id = opts.map_id or "auto"
+  local voice_mode = opts.voice_mode or "hands_feet"
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local fallback = M.detect_fallback_preset(notes, part.fx_names or opts.fx_names)
+
+  local n_meas = #measures
+  local m_data = {}
+  for i = 1, n_meas do
+    local m = measures[i]
+    local m_units = math.max(1, math.floor((m.qn_end - m.qn_start) * 8.0 + 0.5))
+    local beats, beat_struct = beat_boundaries(m.num, m.denom, m_units)
+    m_data[i] = {
+      spec = m,
+      m_units = m_units,
+      beats = beats,
+      beat_struct = beat_struct,
+      v1 = {},
+      v2 = {},
+      has_hits = false,
+    }
+  end
+
+  for _, note in ipairs(notes) do
+    local piece_id = M.resolve_piece(note, map_id, fallback)
+    if piece_id and M.KIT_PIECES[piece_id] then
+      local mi = find_measure_idx(measures, note.qn)
+      if mi then
+        local md = m_data[mi]
+        local step = (grid_div == 32 or (md.m_units % 2 ~= 0)) and 1 or 2
+        local qn_len = md.spec.qn_end - md.spec.qn_start
+        local raw_u = (qn_len > 1e-6) and (((note.qn - md.spec.qn_start) / qn_len) * md.m_units) or 0
+        local u = math.floor(raw_u / step + 0.5) * step
+        if u < 0 then u = 0 end
+        if u >= md.m_units then
+          if mi < n_meas then
+            mi = mi + 1
+            md = m_data[mi]
+            u = 0
+          else
+            u = md.m_units - step
+          end
+        end
+        local target_v = is_voice_two(piece_id, voice_mode) and md.v2 or md.v1
+        local bucket = target_v[u]
+        if not bucket then
+          bucket = {}
+          target_v[u] = bucket
+        end
+        local vel = note.vel or 90
+        if not bucket[piece_id] or vel > bucket[piece_id] then
+          bucket[piece_id] = vel
+        end
+        md.has_hits = true
+      end
+    end
+  end
+
+  return m_data
+end
+
+local function emit_drum_part_voices(m_data, can_compress, emit_tempo, opts)
+  local ghost_vel = opts.ghost_vel or 45
+  local compress_rests = (opts.compress_rests ~= false)
+  local n_meas = #m_data
+  local v1_lines, v2_lines = {}, {}
+  local cur_num, cur_denom, cur_tempo = nil, nil, nil
+  local active_bars = 0
+
+  local function header_directives(spec, beat_struct)
+    local dirs = {}
+    if spec.num ~= cur_num or spec.denom ~= cur_denom then
+      if beat_struct then
+        dirs[#dirs + 1] = string.format("\\time %s %d/%d", beat_struct, spec.num, spec.denom)
+      else
+        dirs[#dirs + 1] = string.format("\\time %d/%d", spec.num, spec.denom)
+      end
+      cur_num, cur_denom = spec.num, spec.denom
+    end
+    if emit_tempo then
+      local bpm = math.floor((spec.tempo or 120) + 0.5)
+      if not cur_tempo or math.abs((spec.tempo or 120) - cur_tempo) >= 0.5 then
+        dirs[#dirs + 1] = string.format("\\tempo 4 = %d", bpm)
+        cur_tempo = spec.tempo or 120
+      end
+    end
+    if #dirs > 0 then return table.concat(dirs, " ") .. " " end
+    return ""
+  end
+
+  local idx = 1
+  while idx <= n_meas do
+    local md = m_data[idx]
+    if not md.has_hits and compress_rests and can_compress[idx] then
+      local run_num, run_denom = md.spec.num, md.spec.denom
+      local run_tempo = md.spec.tempo or 120
+      local run_units = md.m_units
+      local run_len = 1
+      while (idx + run_len) <= n_meas do
+        local nxt = m_data[idx + run_len]
+        if nxt.has_hits or not can_compress[idx + run_len] then break end
+        if nxt.spec.num ~= run_num or nxt.spec.denom ~= run_denom then break end
+        if math.abs((nxt.spec.tempo or 120) - run_tempo) >= 0.5 then break end
+        run_len = run_len + 1
+      end
+      local prefix = header_directives(md.spec, md.beat_struct)
+      local mult = (run_len > 1) and ("*" .. tostring(run_len)) or ""
+      v1_lines[#v1_lines + 1] = string.format("%s\\oneVoice R32*%d%s \\voiceOne |", prefix, run_units, mult)
+      v2_lines[#v2_lines + 1] = string.format("s32*%d%s |", run_units, mult)
+      active_bars = active_bars + 1
+      idx = idx + run_len
+    else
+      local prefix = header_directives(md.spec, md.beat_struct)
+      if not md.has_hits then
+        v1_lines[#v1_lines + 1] = string.format("%s\\oneVoice R32*%d \\voiceOne |", prefix, md.m_units)
+        v2_lines[#v2_lines + 1] = string.format("s32*%d |", md.m_units)
+      else
+        local s1 = emit_drum_voice_measure(md.v1, md.m_units, md.beats, md.spec.num, md.spec.denom, ghost_vel)
+        local s2 = emit_drum_voice_measure(md.v2, md.m_units, md.beats, md.spec.num, md.spec.denom, ghost_vel)
+        v1_lines[#v1_lines + 1] = prefix .. s1 .. " |"
+        v2_lines[#v2_lines + 1] = s2 .. " |"
+      end
+      active_bars = active_bars + 1
+      idx = idx + 1
+    end
+  end
+
+  return table.concat(v1_lines, "\n      "), table.concat(v2_lines, "\n      "), active_bars
+end
+
+local function resolve_part_role(part, global_inst)
+  local r = part.instrument
+  if r and r ~= "" and r ~= "preset" then
+    return r
+  end
+  if global_inst == "keyboards" then
+    if part.staff_mode == "treble" then return "treble" end
+    if part.staff_mode == "bass" then return "bass_clef" end
+    return "piano"
+  end
+  return global_inst or "drums"
+end
+
+local function build_custom_multi_lilypond(measures, parts, opts)
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local compress_rests = (opts.compress_rests ~= false)
+  local split_pitch = tonumber(opts.split_pitch) or 60
+  local chords_mode = opts.chords_mode or "off"
+  local global_inst = opts.instrument or "guitar"
+  local m_specs = build_measure_specs(measures)
+
+  local pitched_notes = {}
+  local has_drums = false
+  local has_guitar = false
+  local prepared = {}
+  local can_compress = {}
+  for i = 1, #m_specs do can_compress[i] = true end
+
+  local gtr_tuning = GUITAR_TUNING_BY_ID[opts.guitar_tuning or "standard"] or M.GUITAR_TUNINGS[1]
+  local bass_tuning = BASS_TUNING_BY_ID[opts.bass_tuning or "bass_4"] or M.BASS_TUNINGS[1]
+  local capo = tonumber(opts.capo) or 0
+
+  for p_idx, p in ipairs(parts) do
+    local role = resolve_part_role(p, global_inst)
+    local pnotes = p.notes or {}
+    local entry = { part = p, role = role }
+
+    if role == "drums" then
+      has_drums = true
+      entry.drum_data = quantize_drum_part(measures, p, opts)
+      for i = 1, #m_specs do
+        if entry.drum_data[i].has_hits then can_compress[i] = false end
+      end
+    else
+      for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
+      if role == "guitar" then
+        has_guitar = true
+        entry.staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        local min_p = gtr_tuning.pitches[1] + capo
+        entry.tab_slices = (capo > 0)
+          and quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, min_pitch = min_p })
+          or entry.staff_slices
+        for i = 1, #m_specs do
+          if #entry.staff_slices[i] > 0 then can_compress[i] = false end
+        end
+      elseif role == "bass" then
+        entry.staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        entry.tab_slices = entry.staff_slices
+        for i = 1, #m_specs do
+          if #entry.staff_slices[i] > 0 then can_compress[i] = false end
+        end
+      elseif role == "piano" or role == "keyboards" then
+        local rh_notes, lh_notes = {}, {}
+        for _, n in ipairs(pnotes) do
+          if (n.pitch or 60) >= split_pitch then
+            rh_notes[#rh_notes + 1] = n
+          else
+            lh_notes[#lh_notes + 1] = n
+          end
+        end
+        entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures })
+        entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures })
+        for i = 1, #m_specs do
+          if #entry.rh_slices[i] > 0 or #entry.lh_slices[i] > 0 then can_compress[i] = false end
+        end
+      else
+        local slices, events = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        entry.slices = slices
+        entry.events = events
+        for i = 1, #m_specs do
+          if #slices[i] > 0 then can_compress[i] = false end
+        end
+      end
+    end
+
+    prepared[p_idx] = entry
+  end
+
+  local key_info = M.detect_key(pitched_notes, opts.key_sig)
+  local prefer_flats = key_info.flats
+  local staff_blocks = {}
+  local staff_count = 0
+  local active_bars = #m_specs
+
+  if (chords_mode == "names" or chords_mode == "fretboards") and #pitched_notes > 0 then
+    local chord_ly = build_chord_track_ly(m_specs, pitched_notes, can_compress, {
+      prefer_flats = prefer_flats,
+      compress_rests = compress_rests,
+    })
+    staff_blocks[#staff_blocks + 1] = string.format([[
+    \new ChordNames {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+    staff_count = staff_count + 0.45
+    if has_guitar and chords_mode == "fretboards" then
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new FretBoards {
+      \set chordChanges = ##t
+      \chordmode {
+      %s
+      }
+    }]], chord_ly)
+      staff_count = staff_count + 0.85
+    end
+  end
+
+  local show_names = (#parts > 1)
+  local gtr_tuning_ly = format_string_tuning(gtr_tuning.pitches, capo, prefer_flats)
+  local bass_tuning_ly = format_string_tuning(bass_tuning.pitches, 0, prefer_flats)
+  local gtr_view = opts.guitar_view or "staff_tab"
+  local bass_view = opts.bass_view or "staff_tab"
+
+  for p_idx, entry in ipairs(prepared) do
+    local emit_tempo = (p_idx == 1)
+    local label = entry.part.name or ("Part " .. p_idx)
+    local inst_with = show_names and string.format(
+      '\n        instrumentName = "%s"\n        shortInstrumentName = "%s"\n      ',
+      escape_ly_string(label),
+      escape_ly_string(shorten_name(label))
+    ) or ""
+    local role = entry.role
+
+    if role == "drums" then
+      local v1, v2, ab = emit_drum_part_voices(entry.drum_data, can_compress, emit_tempo, opts)
+      if p_idx == 1 then active_bars = ab end
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new DrumStaff \with {%s} <<
+      \new DrumVoice {
+        \voiceOne
+        \drummode {
+      %s
+        }
+      }
+      \new DrumVoice {
+        \voiceTwo
+        \drummode {
+      %s
+        }
+      }
+    >>]], inst_with, v1, v2)
+      staff_count = staff_count + 1.0
+    elseif role == "guitar" or role == "bass" then
+      local is_b = (role == "bass")
+      local vw = is_b and bass_view or gtr_view
+      local clef = is_b and "bass_8" or "treble_8"
+      local t_ly = is_b and bass_tuning_ly or gtr_tuning_ly
+
+      local s_ly, ab = emit_pitched_measures(m_specs, entry.staff_slices, {
+        prefer_flats = prefer_flats,
+        allow_dead_notes = true,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      local tab_ly = ((not is_b and capo > 0) or (vw == "tab_only" and emit_tempo))
+        and select(1, emit_pitched_measures(m_specs, entry.tab_slices, {
+          prefer_flats = prefer_flats,
+          allow_dead_notes = true,
+          allow_accents = true,
+          key_ly = key_info.ly,
+          emit_tempo = (vw == "tab_only" and emit_tempo),
+          compress_rests = compress_rests,
+          can_compress_bar = can_compress,
+        }))
+        or s_ly
+
+      local gs = {}
+      if vw == "staff_tab" or vw == "staff_only" then
+        local sw = (vw == "staff_only" and show_names)
+          and (inst_with .. "        \\omit StringNumber\n      ")
+          or "\n        \\omit StringNumber\n      "
+        gs[#gs + 1] = string.format([[
+      \new Staff \with {%s} {
+        \clef "%s"
+      %s
+      }]], sw, clef, s_ly)
+        staff_count = staff_count + 1.0
+      end
+      if vw == "staff_tab" or vw == "tab_only" then
+        local tw = (vw == "tab_only" and show_names)
+          and (inst_with .. "        stringTunings = " .. t_ly .. "\n      ")
+          or ("\n        stringTunings = " .. t_ly .. "\n      ")
+        gs[#gs + 1] = string.format([[
+      \new TabStaff \with {%s} {
+        \tabFullNotation
+      %s
+      }]], tw, tab_ly)
+        staff_count = staff_count + 1.15
+      end
+      if #gs > 1 then
+        staff_blocks[#staff_blocks + 1] = string.format(
+          "    \\new StaffGroup \\with {%s} <<\n%s\n    >>", inst_with, table.concat(gs, "\n"))
+      else
+        staff_blocks[#staff_blocks + 1] = gs[1]
+      end
+    elseif role == "piano" or role == "keyboards" then
+      local rh_ly, ab = emit_pitched_measures(m_specs, entry.rh_slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      local lh_ly = select(1, emit_pitched_measures(m_specs, entry.lh_slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = false,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      }))
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new PianoStaff \with {%s} <<
+      \new Staff {
+        \clef "treble"
+      %s
+      }
+      \new Staff {
+        \clef "bass"
+      %s
+      }
+    >>]], inst_with, rh_ly, lh_ly)
+      staff_count = staff_count + 2.0
+    elseif role == "vocals" then
+      local v_ly, ab = emit_pitched_measures(m_specs, entry.slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      local v_id = "vocal_" .. tostring(p_idx)
+      local clef = detect_vocal_clef(entry.part.notes, opts.vocal_clef or "auto")
+      local lyr = build_lyrics_ly(entry.events, entry.part.lyrics)
+      local lyr_block = lyr
+        and string.format('\n    \\new Lyrics \\lyricsto "%s" {\n      %s\n    }', v_id, lyr)
+        or ""
+      if lyr then staff_count = staff_count + 0.45 end
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new Staff \with {%s} {
+      \clef "%s"
+      \new Voice = "%s" {
+        \autoBeamOff
+      %s
+      }
+    }%s]], inst_with, clef, v_id, v_ly, lyr_block)
+      staff_count = staff_count + 1.0
+    else
+      local clef = (role == "bass_clef") and "bass" or "treble"
+      local s_ly, ab = emit_pitched_measures(m_specs, entry.slices, {
+        prefer_flats = prefer_flats,
+        allow_accents = true,
+        key_ly = key_info.ly,
+        emit_tempo = emit_tempo,
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if p_idx == 1 then active_bars = ab end
+      staff_blocks[#staff_blocks + 1] = string.format([[
+    \new Staff \with {%s} {
+      \clef "%s"
+      %s
+    }]], inst_with, clef, s_ly)
+      staff_count = staff_count + 1.0
+    end
+  end
+
+  local preamble_parts = {}
+  local layout_ctx = ""
+  if has_guitar and chords_mode == "fretboards" then
+    preamble_parts[#preamble_parts + 1] = '\\include "predefined-guitar-fretboards.ly"'
+  end
+  if has_drums then
+    local style_key = (opts.style == "weinberg" or opts.drum_style == "weinberg") and "weinberg" or "compact"
+    preamble_parts[#preamble_parts + 1] = string.format(
+      "#(define custom-kit-style\n  '(\n%s\n  ))", emit_style_alist(style_key))
+    layout_ctx = [[
+  \context {
+    \DrumStaff
+    \consists "Merge_rests_engraver"
+    drumStyleTable = #(alist->hash-table custom-kit-style)
+    \override Stem.details.beamed-lengths = #'(3.2 3.2 3.4)
+  }
+]]
+  end
+
+  local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
+  local geom = M.compute_safe_layout(measures, active_bars, {
+    staff_size = opts.staff_size or (show_names and 15 or 18),
+    dpi = opts.dpi or 175,
+    paper_width_mm = opts.paper_width_mm or 210,
+    layout_mode = opts.layout_mode,
+    for_pdf_export = opts.for_pdf_export,
+    show_header = opts.show_header,
+    staff_count = staff_count,
+  })
+  geom.score_start_qn = measures[1].qn_start
+  geom.score_end_qn = measures[#measures].qn_end
+
+  local part_names = {}
+  for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name or "Part" end
+
+  local doc_opts = {
+    for_pdf_export = opts.for_pdf_export,
+    emit_sync = opts.emit_sync,
+    show_header = opts.show_header,
+    layout_mode = opts.layout_mode,
+    title = opts.title or "Multi-Track Score",
+    subtitle = opts.subtitle or table.concat(part_names, ", "),
+    first_bar_num = measures[1].index or 1,
+    indent_mm = show_names and 18 or 0,
+    short_indent_mm = show_names and 12 or 0,
+  }
+
+  local preamble = (#preamble_parts > 0) and (table.concat(preamble_parts, "\n") .. "\n") or ""
+  return wrap_lilypond_document(body, geom, preamble, layout_ctx, doc_opts), geom
+end
+
 function M.build_lilypond(measures, parts_or_notes, opts)
   opts = opts or {}
   if not measures or #measures == 0 then
@@ -1941,10 +2460,21 @@ function M.build_lilypond(measures, parts_or_notes, opts)
   local parts = normalize_parts(parts_or_notes, opts)
   local inst = opts.instrument or "drums"
 
+  local has_custom_role = false
+  for _, p in ipairs(parts) do
+    if p.instrument and p.instrument ~= "" and p.instrument ~= "preset" and p.instrument ~= inst then
+      has_custom_role = true
+      break
+    end
+  end
+  if has_custom_role or (inst == "drums" and #parts > 1) then
+    return build_custom_multi_lilypond(measures, parts, opts)
+  end
+
   if inst == "guitar" then
-    return build_fretted_lilypond(measures, parts[1], opts, false)
+    return build_fretted_lilypond(measures, parts, opts, false)
   elseif inst == "bass" then
-    return build_fretted_lilypond(measures, parts[1], opts, true)
+    return build_fretted_lilypond(measures, parts, opts, true)
   elseif inst == "keyboards" then
     return build_keyboards_lilypond(measures, parts, opts)
   elseif inst == "vocals" then
