@@ -22,10 +22,15 @@ Forked from [Reaper-LilyPond-Drum-Notation](https://github.com/Tlousky/Reaper-Li
 
 ![Vocal choir score sample](docs/sample_vocals.png)
 
+### Custom Multi-Track: full band score (Guitar, Bass, Piano, Vocals, Drums)
+
+![Custom full band score sample](docs/sample_full_band.png)
+
 ## Features
 
-- **Instrument preset selector first in the toolbar.** Switch between `Drums`, `Guitar`, `Bass`, `Keyboards`, and `Vocals` before track selection, scope, and instrument-specific controls.
-- **Guitar Pro style guitar scores.** Combine octave treble clef (`treble_8`) and rhythmic tablature (`\tabFullNotation`), automatic chord symbols (`ChordNames`), predefined fretboard diagrams (`FretBoards`), alternate tunings (Standard, Drop D, Eb Standard, Drop C, DADGAD, 7-String), Capo I to VII, dead notes, and velocity accents.
+- **Instrument preset selector first in the toolbar.** Switch between `Drums`, `Guitar`, `Bass`, `Keyboards`, and `Vocals` before track selection, the `Custom Multi` toggle, scope, and instrument-specific controls.
+- **Guitar Pro style single and multi-track guitar scores.** Combine octave treble clef (`treble_8`) and rhythmic tablature (`\tabFullNotation`), stack multiple guitar tracks (for example Rhythm Guitar and Lead Guitar) in one score and export, and include automatic chord symbols (`ChordNames`), predefined fretboard diagrams (`FretBoards`), alternate tunings (Standard, Drop D, Eb Standard, Drop C, DADGAD, 7-String), Capo I to VII, dead notes, and velocity accents.
+- **Custom multi-track mixed-instrument scores.** Enable the **Custom Multi** toggle in the toolbar on any preset to pick arbitrary MIDI tracks and assign each track its own instrument role (`Preset`, `Guitar`, `Bass`, `Piano`, `Treble`, `Bass Clef`, `Vocals`, or `Drums`) inside one synchronized score and export.
 - **4-, 5-, and 6-string bass notation.** Combine `bass_8` clef with matching 4-, 5-, or 6-string tablature (Standard, Drop D, Eb Standard, 5-String BEADG, Drop A, 6-String BEADGC) plus optional chord symbols.
 - **Multi-track and multi-part keyboards.** Select multiple MIDI tracks in one score and export them together as a labeled `StaffGroup` (`PianoStaff` grand staves and single-clef synth or bass parts with per-track staff mode overrides) or merge selected tracks into one unified grand staff with configurable split point (`F3`, `G3`, `C4`, `E4`).
 - **Vocal lead sheets and harmony scores.** Auto-select treble, tenor (`treble_8`), or bass clef, disable instrumental beaming (`\autoBeamOff`), extract REAPER MIDI lyric events (`type 5`) into aligned `\lyricsto` blocks, and stack multiple vocal tracks in a `ChoirStaff`.
@@ -130,10 +135,11 @@ Keep `score_notation_core.lua` in the same folder as `LilyPond_Score_Notation.lu
 
 1. **Instrument preset (first dropdown):** `Drums`, `Guitar`, `Bass`, `Keyboards`, `Vocals`.
 2. **Track selector:**
-   - Single-track presets (`Drums`, `Guitar`, `Bass`) offer `Auto` (active MIDI Editor or best matching instrument track) or any pinned track.
-   - Multi-track presets (`Keyboards`, `Vocals`) open a checkbox list to combine multiple MIDI tracks into one score and export. Click **Auto Matching** to select all keyboard or vocal tracks at once. In `Keyboards` mode, click the badge next to any checked track to cycle its staff mode between `Auto`, `Grand`, `Treble`, and `Bass`.
-3. **Scope:** `Full Track`, `Selected Items`, or `Time Selection`.
-4. **Preset options:**
+   - Single-track presets (`Drums`, `Bass`) offer `Auto` (active MIDI Editor or best matching instrument track) or any pinned track.
+   - Multi-track presets (`Guitar`, `Keyboards`, `Vocals`) open a checkbox list to combine multiple MIDI tracks into one score and export. Click **Auto Matching** to select all matching instrument tracks at once. In `Keyboards` mode, click the badge next to any checked track to cycle its staff mode between `Auto`, `Grand`, `Treble`, and `Bass`.
+3. **Custom Multi checkbox:** Enables multi-track selection on any preset and shows a clickable per-track role badge (`Preset`, `Guitar`, `Bass`, `Piano`, `Treble`, `Bass Clef`, `Vocals`, `Drums`) next to every checked track for mixed-instrument full-band scores.
+4. **Scope:** `Full Track`, `Selected Items`, or `Time Selection`.
+5. **Preset options:**
    - **Drums:** Drum map (`Auto`, `SSD5 / SST5`, `General MIDI`, `Superior Drummer 3`, `Addictive Drums 2`, `GetGood Drums`), style (`Compact Kit`, `PAS / Weinberg`), and voices (`Hands / Feet`, `Cymbals / Drums`).
    - **Guitar:** View (`Staff + Tab`, `Tab Only`, `Staff Only`), tuning (`Standard`, `Drop D`, `Eb Standard`, `Drop C`, `DADGAD`, `7-String`), capo (`No Capo` to `Capo VII`), chords (`Chord Names`, `Chords + Fretboards`, `No Chords`), and key signature (`Key: Auto` or manual major/minor key).
    - **Bass:** View (`Staff + Tab`, `Tab Only`, `Staff Only`), tuning (`4-Str Standard`, `4-Str Drop D`, `4-Str Eb`, `5-Str Standard`, `5-Str Drop A`, `6-Str Standard`), chords (`Chord Names`, `No Chords`), and key signature.
