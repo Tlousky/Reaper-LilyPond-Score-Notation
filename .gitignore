@@ -1,6 +1,7 @@
 tests/out/
 *.pdf
 *.png
+!docs/*.png
 *.log
 *.done
 *.cmd
