@@ -6,21 +6,21 @@ package.path = script_dir .. "/?.lua;" .. package.path
 if not reaper or not reaper.ImGui_GetBuiltinPath then
   if reaper and reaper.ShowMessageBox then
     reaper.ShowMessageBox(
-      "ReaImGui is required for LilyPond Drum Notation.\nInstall 'ReaImGui: ReaScript binding for Dear ImGui' via ReaPack.",
-      "LilyPond Drum Notation", 0)
+      "ReaImGui is required for LilyPond Score Notation.\nInstall 'ReaImGui: ReaScript binding for Dear ImGui' via ReaPack.",
+      "LilyPond Score Notation", 0)
   end
   return
 end
 
 package.path = reaper.ImGui_GetBuiltinPath() .. "/?.lua;" .. package.path
 local ImGui = require("imgui")("0.10")
-local core = require("drum_notation_core")
+local core = require("score_notation_core")
 
-local EXT_SECTION = "LilyPondDrumNotation"
-local APP_TITLE = "LilyPond Drum Notation"
+local EXT_SECTION = "LilyPondScoreNotation"
+local APP_TITLE = "LilyPond Score Notation"
 
-local SEP = (_G.__LILYPOND_DRUMS_TEST_OS == "posix") and "/"
-  or (_G.__LILYPOND_DRUMS_TEST_OS == "windows") and "\\"
+local SEP = (_G.__LILYPOND_SCORE_TEST_OS == "posix") and "/"
+  or (_G.__LILYPOND_SCORE_TEST_OS == "windows") and "\\"
   or package.config:sub(1, 1)
 local IS_WINDOWS = (SEP == "\\")
 
@@ -180,17 +180,17 @@ local function make_work_dir()
     or (not IS_WINDOWS and "/tmp" or nil)
     or reaper.GetResourcePath()
   root = (root or "."):gsub("[/\\]+$", "")
-  local base = root .. SEP .. "ReaperLilyPondDrums"
+  local base = root .. SEP .. "ReaperLilyPondScore"
   ensure_dir(base)
   return base
 end
 
-local STYLE_OPTIONS = {
+local DRUM_STYLE_OPTIONS = {
   { id = "compact",  label = "Compact Kit" },
   { id = "weinberg", label = "PAS / Weinberg" },
 }
 
-local VOICE_OPTIONS = {
+local DRUM_VOICE_OPTIONS = {
   { id = "hands_feet",    label = "Hands / Feet" },
   { id = "cymbals_drums", label = "Cymbals / Drums" },
 }
@@ -201,8 +201,17 @@ local VIEW_OPTIONS = {
 }
 
 local SCOPE_OPTIONS = {
-  { id = "track",    label = "Full Track" },
-  { id = "selected", label = "Selected Items" },
+  { id = "track",     label = "Full Track" },
+  { id = "selected",  label = "Selected Items" },
+  { id = "time_sel",  label = "Time Selection" },
+}
+
+local STAFF_MODE_CYCLE = { "auto", "grand", "treble", "bass" }
+local STAFF_MODE_LABEL = {
+  auto = "Auto",
+  grand = "Grand",
+  treble = "Treble",
+  bass = "Bass",
 }
 
 local EXPORT_OPTIONS = {
@@ -210,7 +219,7 @@ local EXPORT_OPTIONS = {
     id = "pdf",
     label = "PDF (.pdf)",
     ext = ".pdf",
-    dialog_title = "Save Drum Score PDF",
+    dialog_title = "Save Score PDF",
     filter = "PDF Score (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
     keep_ly = false,
     compile_flags = "-dbackend=cairo --pdf",
@@ -221,7 +230,7 @@ local EXPORT_OPTIONS = {
     id = "pdf_ly",
     label = "PDF + .ly",
     ext = ".pdf",
-    dialog_title = "Save Drum Score (PDF + .ly)",
+    dialog_title = "Save Score (PDF + .ly)",
     filter = "PDF Score + LilyPond (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
     keep_ly = true,
     compile_flags = "-dbackend=cairo --pdf",
@@ -243,7 +252,7 @@ local EXPORT_OPTIONS = {
     id = "png",
     label = "PNG (.png)",
     ext = ".png",
-    dialog_title = "Save Drum Score PNG",
+    dialog_title = "Save Score PNG",
     filter = "PNG Score Image (*.png)\0*.png\0All Files (*.*)\0*.*\0\0",
     keep_ly = false,
     compile_flags = "-dbackend=cairo --png -dresolution=220",
@@ -257,22 +266,49 @@ for _, opt in ipairs(EXPORT_OPTIONS) do
   EXPORT_BY_ID[opt.id] = opt
 end
 
-local saved_export_fmt = reaper.GetExtState(EXT_SECTION, "export_format")
+local function load_pref(key, default_val)
+  local v = reaper.GetExtState(EXT_SECTION, key)
+  if v and v ~= "" then return v end
+  return default_val
+end
+
+local saved_export_fmt = load_pref("export_format", "pdf")
 
 local state = {
   ctx = nil,
   lilypond_exe = discover_lilypond(),
   work_dir = make_work_dir(),
-  pinned_track = nil,
-  pinned_guid = nil,
-  active_track = nil,
-  active_track_name = "",
 
-  scope = reaper.GetExtState(EXT_SECTION, "scope") ~= "" and reaper.GetExtState(EXT_SECTION, "scope") or "track",
-  map_id = reaper.GetExtState(EXT_SECTION, "map_id") ~= "" and reaper.GetExtState(EXT_SECTION, "map_id") or "auto",
-  style = reaper.GetExtState(EXT_SECTION, "style") ~= "" and reaper.GetExtState(EXT_SECTION, "style") or "compact",
-  voice_mode = reaper.GetExtState(EXT_SECTION, "voice_mode") ~= "" and reaper.GetExtState(EXT_SECTION, "voice_mode") or "hands_feet",
-  layout_mode = reaper.GetExtState(EXT_SECTION, "layout_mode") ~= "" and reaper.GetExtState(EXT_SECTION, "layout_mode") or "wrapped",
+  instrument = load_pref("instrument", "drums"),
+  pinned_track = nil,
+  multi_tracks = {},
+  part_staff_modes = {},
+  active_tracks = {},
+  active_tracks_label = "",
+
+  scope = load_pref("scope", "track"),
+  map_id = load_pref("map_id", "auto"),
+  drum_style = load_pref("drum_style", "compact"),
+  voice_mode = load_pref("voice_mode", "hands_feet"),
+
+  guitar_view = load_pref("guitar_view", "staff_tab"),
+  guitar_tuning = load_pref("guitar_tuning", "standard"),
+  capo = load_pref("capo", "0"),
+  guitar_chords = load_pref("guitar_chords", "names"),
+
+  bass_view = load_pref("bass_view", "staff_tab"),
+  bass_tuning = load_pref("bass_tuning", "bass_4"),
+  bass_chords = load_pref("bass_chords", "off"),
+
+  kb_layout = load_pref("kb_layout", "multi_part"),
+  split_pitch = load_pref("split_pitch", "60"),
+  kb_chords = load_pref("kb_chords", "off"),
+
+  vocal_clef = load_pref("vocal_clef", "auto"),
+  vocal_chords = load_pref("vocal_chords", "off"),
+
+  key_sig = load_pref("key_sig", "auto"),
+  layout_mode = load_pref("layout_mode", "wrapped"),
   export_format = EXPORT_BY_ID[saved_export_fmt] and saved_export_fmt or "pdf",
   dim_sheet = reaper.GetExtState(EXT_SECTION, "dim_sheet") == "1",
   follow_playhead = reaper.GetExtState(EXT_SECTION, "follow_playhead") ~= "0",
@@ -304,10 +340,19 @@ local function save_pref(key, val)
   reaper.SetExtState(EXT_SECTION, key, tostring(val), true)
 end
 
+local function is_multi_track_preset(inst)
+  return inst == "keyboards" or inst == "vocals"
+end
+
 local function get_track_name(track)
   if not track then return "" end
   local ok, name = reaper.GetTrackName(track)
   return ok and name or "Track"
+end
+
+local function get_track_guid(track)
+  if not track then return "" end
+  return reaper.GetTrackGUID(track) or tostring(track)
 end
 
 local function track_has_midi_items(track)
@@ -334,24 +379,38 @@ local function collect_track_fx_names(track)
   return names
 end
 
-local function score_drum_track_candidate(track)
+local INSTRUMENT_KEYWORDS = {
+  drums     = { "drum", "kit", "perc", "ssd", "slate", "superior", "addictive", "ezdrummer", "ggd" },
+  guitar    = { "guitar", "gtr", "acoust", "elec", "lead gtr", "rhythm", "amplitube", "neural" },
+  bass      = { "bass", "sub", "trilian", "modo bass", "ampeg" },
+  keyboards = { "piano", "key", "synth", "organ", "rhodes", "ep", "wurli", "pad", "clav", "harpsi", "pianoteq", "keyscape" },
+  vocals    = { "vocal", "vox", "voice", "choir", "sing", "melody", "soprano", "alto", "tenor", "baritone", "harmony" },
+}
+
+local function score_track_for_instrument(track, inst)
   if not track_has_midi_items(track) then return -1 end
   local name = get_track_name(track):lower()
   local s = 1
-  if name:find("drum", 1, true) or name:find("kit", 1, true) or name:find("perc", 1, true) then
-    s = s + 20
+  local kws = INSTRUMENT_KEYWORDS[inst] or {}
+  for _, kw in ipairs(kws) do
+    if name:find(kw, 1, true) then
+      s = s + 25
+      break
+    end
   end
   for _, fx in ipairs(collect_track_fx_names(track)) do
     local fl = fx:lower()
-    if fl:find("ssd", 1, true) or fl:find("slate", 1, true) or fl:find("superior", 1, true)
-      or fl:find("addictive", 1, true) or fl:find("ezdrummer", 1, true) or fl:find("ggd", 1, true) then
-      s = s + 30
+    for _, kw in ipairs(kws) do
+      if fl:find(kw, 1, true) then
+        s = s + 20
+        break
+      end
     end
   end
   return s
 end
 
-local function resolve_target_track()
+local function resolve_single_track(inst)
   if state.pinned_track and reaper.ValidatePtr2(0, state.pinned_track, "MediaTrack*") then
     return state.pinned_track
   end
@@ -377,13 +436,36 @@ local function resolve_target_track()
   local n_tr = reaper.CountTracks(0)
   for i = 0, n_tr - 1 do
     local tr = reaper.GetTrack(0, i)
-    local sc = score_drum_track_candidate(tr)
+    local sc = score_track_for_instrument(tr, inst)
     if sc > best_score then
       best_score = sc
       best_tr = tr
     end
   end
   return best_tr or sel_tr
+end
+
+local function resolve_target_tracks()
+  local inst = state.instrument
+  if is_multi_track_preset(inst) then
+    local chosen = {}
+    local n_tr = reaper.CountTracks(0)
+    for i = 0, n_tr - 1 do
+      local tr = reaper.GetTrack(0, i)
+      local g = get_track_guid(tr)
+      if state.multi_tracks[g] then
+        chosen[#chosen + 1] = tr
+      end
+    end
+    if #chosen > 0 then
+      return chosen, true
+    end
+    local auto_tr = resolve_single_track(inst)
+    return auto_tr and { auto_tr } or {}, false
+  end
+
+  local tr = resolve_single_track(inst)
+  return tr and { tr } or {}, (state.pinned_track ~= nil)
 end
 
 local function build_tempo_signature_hash()
@@ -409,130 +491,220 @@ local function item_is_audible(track, item)
   return true
 end
 
-local function compute_state_hash(track)
-  if not track then return "no_track" end
-  local guid = reaper.GetTrackGUID(track) or tostring(track)
-  local midi_hash = ""
-  if state.scope == "selected" then
-    local hparts = {}
-    local n_sel = reaper.CountSelectedMediaItems(0)
-    for i = 0, n_sel - 1 do
-      local it = reaper.GetSelectedMediaItem(0, i)
-      if it and reaper.GetMediaItem_Track(it) == track then
-        local tk = reaper.GetActiveTake(it)
-        if tk and reaper.TakeIsMIDI(tk) then
-          local ok, _, h = pcall(reaper.MIDI_GetHash, tk, true)
-          hparts[#hparts + 1] = string.format("%.4f:%.4f:%s",
-            reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
-            reaper.GetMediaItemInfo_Value(it, "D_LENGTH"),
-            ok and tostring(h) or "")
+local function get_time_selection_bounds()
+  if not reaper.GetSet_LoopTimeRange2 then return nil, nil end
+  local t0, t1 = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
+  if t0 and t1 and t1 > t0 + 1e-4 then
+    return t0, t1
+  end
+  return nil, nil
+end
+
+local function current_chords_mode()
+  if state.instrument == "guitar" then return state.guitar_chords end
+  if state.instrument == "bass" then return state.bass_chords end
+  if state.instrument == "keyboards" then return state.kb_chords end
+  if state.instrument == "vocals" then return state.vocal_chords end
+  return "off"
+end
+
+local function compute_state_hash(tracks)
+  if not tracks or #tracks == 0 then return "no_tracks:" .. state.instrument end
+  local t_hashes = {}
+  for _, track in ipairs(tracks) do
+    local guid = get_track_guid(track)
+    local midi_hash = ""
+    if state.scope == "selected" then
+      local hparts = {}
+      local n_sel = reaper.CountSelectedMediaItems(0)
+      for i = 0, n_sel - 1 do
+        local it = reaper.GetSelectedMediaItem(0, i)
+        if it and reaper.GetMediaItem_Track(it) == track then
+          local tk = reaper.GetActiveTake(it)
+          if tk and reaper.TakeIsMIDI(tk) then
+            local ok, _, h = pcall(reaper.MIDI_GetHash, tk, true)
+            hparts[#hparts + 1] = string.format("%.4f:%.4f:%s",
+              reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
+              reaper.GetMediaItemInfo_Value(it, "D_LENGTH"),
+              ok and tostring(h) or "")
+          end
         end
       end
-    end
-    midi_hash = table.concat(hparts, "|")
-  else
-    local ok, _, th = pcall(reaper.MIDI_GetTrackHash, track, true)
-    local item_bounds = {}
-    local n_it = reaper.CountTrackMediaItems(track)
-    for i = 0, n_it - 1 do
-      local it = reaper.GetTrackMediaItem(track, i)
-      if item_is_audible(track, it) then
-        item_bounds[#item_bounds + 1] = string.format("%.3f+%.3f",
-          reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
-          reaper.GetMediaItemInfo_Value(it, "D_LENGTH"))
+      midi_hash = table.concat(hparts, "|")
+    else
+      local ok, _, th = pcall(reaper.MIDI_GetTrackHash, track, true)
+      local item_bounds = {}
+      local n_it = reaper.CountTrackMediaItems(track)
+      for i = 0, n_it - 1 do
+        local it = reaper.GetTrackMediaItem(track, i)
+        if item_is_audible(track, it) then
+          item_bounds[#item_bounds + 1] = string.format("%.3f+%.3f",
+            reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
+            reaper.GetMediaItemInfo_Value(it, "D_LENGTH"))
+        end
       end
+      midi_hash = (ok and tostring(th) or "") .. "#" .. table.concat(item_bounds, ",")
     end
-    midi_hash = (ok and tostring(th) or "") .. "#" .. table.concat(item_bounds, ",")
+    t_hashes[#t_hashes + 1] = guid .. ":" .. (state.part_staff_modes[guid] or "auto") .. ":" .. midi_hash
+  end
+
+  local ts_hash = ""
+  if state.scope == "time_sel" then
+    local t0, t1 = get_time_selection_bounds()
+    ts_hash = string.format("%.3f-%.3f", t0 or 0, t1 or 0)
   end
 
   return table.concat({
-    guid,
+    state.instrument,
+    table.concat(t_hashes, ";;"),
     state.scope,
+    ts_hash,
     state.map_id,
-    state.style,
+    state.drum_style,
     state.voice_mode,
+    state.guitar_view,
+    state.guitar_tuning,
+    state.capo,
+    state.bass_view,
+    state.bass_tuning,
+    state.kb_layout,
+    state.split_pitch,
+    state.vocal_clef,
+    current_chords_mode(),
+    state.key_sig,
     state.layout_mode,
-    midi_hash,
     build_tempo_signature_hash(),
   }, "||")
 end
 
-local function collect_project_data(track)
-  if not track then return {}, {}, {} end
-  local items = {}
-  if state.scope == "selected" then
-    local n_sel = reaper.CountSelectedMediaItems(0)
-    for i = 0, n_sel - 1 do
-      local it = reaper.GetSelectedMediaItem(0, i)
-      if it and reaper.GetMediaItem_Track(it) == track and item_is_audible(track, it) then
-        items[#items + 1] = it
-      end
-    end
-  end
-  if #items == 0 then
-    local n_it = reaper.CountTrackMediaItems(track)
-    for i = 0, n_it - 1 do
-      local it = reaper.GetTrackMediaItem(track, i)
-      if it and item_is_audible(track, it) then
-        items[#items + 1] = it
-      end
-    end
+local function collect_project_data(tracks)
+  if not tracks or #tracks == 0 then return {}, {}, 0 end
+
+  local ts_start, ts_end = nil, nil
+  if state.scope == "time_sel" then
+    ts_start, ts_end = get_time_selection_bounds()
   end
 
-  local name_cache = {}
-  local function lookup_note_name(pitch, chan)
-    local key = pitch * 32 + (chan or 0)
-    if name_cache[key] ~= nil then
-      return name_cache[key] ~= false and name_cache[key] or nil
-    end
-    local nm = reaper.GetTrackMIDINoteNameEx(0, track, pitch, chan or 0)
-    if not nm or nm == "" then
-      nm = reaper.GetTrackMIDINoteNameEx(0, track, pitch, -1)
-    end
-    name_cache[key] = (nm and nm ~= "") and nm or false
-    return (nm and nm ~= "") and nm or nil
-  end
-
-  local notes = {}
   local min_start_sec = math.huge
   local max_end_sec = 0.0
+  local parts = {}
+  local total_notes = 0
+  local need_note_names = (state.instrument == "drums")
+  local need_lyrics = (state.instrument == "vocals")
 
-  for _, it in ipairs(items) do
-    local take = reaper.GetActiveTake(it)
-    if take and reaper.TakeIsMIDI(take) then
-      local pos_sec = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
-      local len_sec = reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
-      local end_sec = pos_sec + len_sec
-      if pos_sec < min_start_sec then min_start_sec = pos_sec end
-      if end_sec > max_end_sec then max_end_sec = end_sec end
-
-      local item_start_qn = reaper.TimeMap2_timeToQN(0, pos_sec)
-      local item_end_qn = reaper.TimeMap2_timeToQN(0, end_sec)
-      local _, note_cnt = reaper.MIDI_CountEvts(take)
-      for n_idx = 0, (note_cnt or 0) - 1 do
-        local ok, _, muted, start_ppq, _, chan, pitch, vel = reaper.MIDI_GetNote(take, n_idx)
-        if ok and not muted and vel and vel > 0 then
-          local qn = reaper.MIDI_GetProjQNFromPPQPos(take, start_ppq)
-          if qn >= item_start_qn - 1e-4 and qn <= item_end_qn + 1e-4 then
-            notes[#notes + 1] = {
-              qn = qn,
-              pitch = pitch,
-              vel = vel,
-              chan = chan,
-              note_name = lookup_note_name(pitch, chan),
-            }
-          end
+  for t_idx, track in ipairs(tracks) do
+    local items = {}
+    if state.scope == "selected" then
+      local n_sel = reaper.CountSelectedMediaItems(0)
+      for i = 0, n_sel - 1 do
+        local it = reaper.GetSelectedMediaItem(0, i)
+        if it and reaper.GetMediaItem_Track(it) == track and item_is_audible(track, it) then
+          items[#items + 1] = it
         end
       end
     end
+    if #items == 0 then
+      local n_it = reaper.CountTrackMediaItems(track)
+      for i = 0, n_it - 1 do
+        local it = reaper.GetTrackMediaItem(track, i)
+        if it and item_is_audible(track, it) then
+          items[#items + 1] = it
+        end
+      end
+    end
+
+    local name_cache = {}
+    local function lookup_note_name(pitch, chan)
+      if not need_note_names then return nil end
+      local key = pitch * 32 + (chan or 0)
+      if name_cache[key] ~= nil then
+        return name_cache[key] ~= false and name_cache[key] or nil
+      end
+      local nm = reaper.GetTrackMIDINoteNameEx(0, track, pitch, chan or 0)
+      if not nm or nm == "" then
+        nm = reaper.GetTrackMIDINoteNameEx(0, track, pitch, -1)
+      end
+      name_cache[key] = (nm and nm ~= "") and nm or false
+      return (nm and nm ~= "") and nm or nil
+    end
+
+    local notes = {}
+    local lyrics = {}
+
+    for _, it in ipairs(items) do
+      local take = reaper.GetActiveTake(it)
+      if take and reaper.TakeIsMIDI(take) then
+        local pos_sec = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+        local len_sec = reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
+        local end_sec = pos_sec + len_sec
+        if pos_sec < min_start_sec then min_start_sec = pos_sec end
+        if end_sec > max_end_sec then max_end_sec = end_sec end
+
+        local item_start_qn = reaper.TimeMap2_timeToQN(0, pos_sec)
+        local item_end_qn = reaper.TimeMap2_timeToQN(0, end_sec)
+        local _, note_cnt, _, text_cnt = reaper.MIDI_CountEvts(take)
+
+        for n_idx = 0, (note_cnt or 0) - 1 do
+          local ok, _, muted, start_ppq, end_ppq, chan, pitch, vel = reaper.MIDI_GetNote(take, n_idx)
+          if ok and not muted and vel and vel > 0 then
+            local qn = reaper.MIDI_GetProjQNFromPPQPos(take, start_ppq)
+            local end_qn = reaper.MIDI_GetProjQNFromPPQPos(take, end_ppq)
+            if qn >= item_start_qn - 1e-4 and qn <= item_end_qn + 1e-4 then
+              notes[#notes + 1] = {
+                qn = qn,
+                end_qn = math.max(qn + 0.0625, math.min(end_qn, item_end_qn)),
+                pitch = pitch,
+                vel = vel,
+                chan = chan,
+                note_name = lookup_note_name(pitch, chan),
+              }
+            end
+          end
+        end
+
+        if need_lyrics and reaper.MIDI_GetTextSysexEvt and (text_cnt or 0) > 0 then
+          local type5 = {}
+          local type1 = {}
+          for e_idx = 0, text_cnt - 1 do
+            local ok, _, muted, ppq, evt_type, msg = reaper.MIDI_GetTextSysexEvt(take, e_idx)
+            if ok and not muted and msg and msg ~= "" then
+              local lqn = reaper.MIDI_GetProjQNFromPPQPos(take, ppq)
+              if lqn >= item_start_qn - 1e-4 and lqn <= item_end_qn + 1e-4 then
+                if evt_type == 5 then
+                  type5[#type5 + 1] = { qn = lqn, text = msg }
+                elseif evt_type == 1 then
+                  type1[#type1 + 1] = { qn = lqn, text = msg }
+                end
+              end
+            end
+          end
+          local src = (#type5 > 0) and type5 or type1
+          for _, l in ipairs(src) do lyrics[#lyrics + 1] = l end
+        end
+      end
+    end
+
+    table.sort(notes, function(a, b)
+      if math.abs(a.qn - b.qn) > 1e-6 then return a.qn < b.qn end
+      return a.pitch < b.pitch
+    end)
+
+    local guid = get_track_guid(track)
+    parts[t_idx] = {
+      id = "part_" .. tostring(t_idx),
+      name = get_track_name(track),
+      notes = notes,
+      lyrics = lyrics,
+      fx_names = collect_track_fx_names(track),
+      staff_mode = state.part_staff_modes[guid] or "auto",
+    }
+    total_notes = total_notes + #notes
   end
 
-  table.sort(notes, function(a, b)
-    if math.abs(a.qn - b.qn) > 1e-6 then return a.qn < b.qn end
-    return a.pitch < b.pitch
-  end)
-
-  if state.scope ~= "selected" then
+  if ts_start and ts_end then
+    min_start_sec = ts_start
+    max_end_sec = ts_end
+  elseif state.scope ~= "selected" then
     min_start_sec = 0.0
     local proj_len = reaper.GetProjectLength and reaper.GetProjectLength(0) or max_end_sec
     if proj_len > max_end_sec then max_end_sec = proj_len end
@@ -546,6 +718,18 @@ local function collect_project_data(track)
 
   local start_qn_limit = reaper.TimeMap2_timeToQN(0, min_start_sec)
   local end_qn_limit = reaper.TimeMap2_timeToQN(0, max_end_sec)
+
+  if ts_start and ts_end then
+    for _, part in ipairs(parts) do
+      local filtered = {}
+      for _, n in ipairs(part.notes) do
+        if n.qn >= start_qn_limit - 1e-4 and n.qn < end_qn_limit - 1e-4 then
+          filtered[#filtered + 1] = n
+        end
+      end
+      part.notes = filtered
+    end
+  end
 
   local measures = {}
   local m_idx = 0
@@ -566,8 +750,33 @@ local function collect_project_data(track)
     m_idx = m_idx + 1
   end
 
-  local fx_names = collect_track_fx_names(track)
-  return measures, notes, fx_names
+  return measures, parts, total_notes
+end
+
+local function build_core_opts(extra)
+  local o = {
+    instrument = state.instrument,
+    layout_mode = state.layout_mode,
+    map_id = state.map_id,
+    drum_style = state.drum_style,
+    style = state.drum_style,
+    voice_mode = state.voice_mode,
+    guitar_view = state.guitar_view,
+    guitar_tuning = state.guitar_tuning,
+    capo = tonumber(state.capo) or 0,
+    bass_view = state.bass_view,
+    bass_tuning = state.bass_tuning,
+    kb_layout = state.kb_layout,
+    split_pitch = tonumber(state.split_pitch) or 60,
+    vocal_clef = state.vocal_clef,
+    chords_mode = current_chords_mode(),
+    key_sig = state.key_sig,
+    compress_rests = true,
+  }
+  if extra then
+    for k, v in pairs(extra) do o[k] = v end
+  end
+  return o
 end
 
 local function spawn_lilypond_job(ly_code, flags, prefix_name, extra)
@@ -649,22 +858,17 @@ local function cleanup_job_temp(job, keep_outputs)
   end
 end
 
-local function trigger_ui_compile(track)
-  local measures, notes, fx_names = collect_project_data(track)
-  local ly_code, geom = core.build_lilypond(measures, notes, {
-    map_id = state.map_id,
-    style = state.style,
-    voice_mode = state.voice_mode,
-    layout_mode = state.layout_mode,
+local function trigger_ui_compile(tracks)
+  local measures, parts, total_notes = collect_project_data(tracks)
+  local ly_code, geom = core.build_lilypond(measures, parts, build_core_opts({
     dpi = 170,
-    compress_rests = true,
-    fx_names = fx_names,
-  })
+  }))
   local flags = string.format("-dbackend=cairo --png -dresolution=%d", geom.dpi)
   local job = spawn_lilypond_job(ly_code, flags, "score", {
     geom = geom,
-    note_count = #notes,
+    note_count = total_notes,
     measure_count = #measures,
+    part_count = #parts,
   })
   if job then
     if state.running_job then
@@ -672,7 +876,7 @@ local function trigger_ui_compile(track)
     end
     state.running_job = job
     state.error_text = nil
-    state.status_text = string.format("Engraving %d notes (%d bars)...", #notes, #measures)
+    state.status_text = string.format("Engraving %d notes (%d bars)...", total_notes, #measures)
   end
 end
 
@@ -737,33 +941,31 @@ local function prompt_save_path(spec, initial_dir, default_stem)
 end
 
 local function trigger_export()
-  local track = state.active_track
-  if not track then return end
+  local tracks = state.active_tracks
+  if not tracks or #tracks == 0 then return end
   local spec = EXPORT_BY_ID[state.export_format] or EXPORT_BY_ID.pdf
 
   local proj_name = reaper.GetProjectName(0)
   proj_name = (proj_name and proj_name ~= "") and proj_name:gsub("%.[rR][pP][pP]$", "") or "Untitled"
-  local tr_name = get_track_name(track)
-  local stem = sanitize_filename(proj_name .. "_" .. tr_name)
+  local tr_label = (#tracks == 1) and get_track_name(tracks[1]) or (state.instrument .. "_" .. #tracks .. "_parts")
+  local stem = sanitize_filename(proj_name .. "_" .. tr_label)
   local initial_dir = resolve_export_dir()
 
   local out_prefix = prompt_save_path(spec, initial_dir, stem)
   if not out_prefix then return end
 
-  local measures, notes, fx_names = collect_project_data(track)
-  local ly_code = core.build_lilypond(measures, notes, {
-    map_id = state.map_id,
-    style = state.style,
-    voice_mode = state.voice_mode,
-    layout_mode = state.layout_mode,
+  local measures, parts = collect_project_data(tracks)
+  local part_names = {}
+  for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name end
+
+  local ly_code = core.build_lilypond(measures, parts, build_core_opts({
     for_pdf_export = spec.for_pdf,
     emit_sync = false,
     show_header = true,
     dpi = 220,
     title = proj_name,
-    subtitle = tr_name,
-    fx_names = fx_names,
-  })
+    subtitle = table.concat(part_names, ", "),
+  }))
 
   local target_path = out_prefix .. spec.ext
   if not spec.compile_flags then
@@ -817,8 +1019,10 @@ local function poll_jobs()
         state.sync_map = core.parse_sync_log(log_text, job.extra.geom)
         state.note_count = job.extra.note_count or 0
         state.measure_count = job.extra.measure_count or 0
-        state.status_text = string.format("%s | %d bars, %d hits | %.2fs",
-          state.active_track_name, state.measure_count, state.note_count, elapsed)
+        local p_cnt = job.extra.part_count or 1
+        local p_tag = (p_cnt > 1) and string.format("%d parts | ", p_cnt) or ""
+        state.status_text = string.format("%s | %s%d bars, %d notes | %.2fs",
+          state.active_tracks_label, p_tag, state.measure_count, state.note_count, elapsed)
         state.error_text = nil
       else
         state.error_text = "Failed to load rendered PNG into GPU texture."
@@ -876,53 +1080,203 @@ local function draw_combo(label, width, cur_id, options, on_change)
   end
 end
 
-local function draw_toolbar()
-  local ctx = state.ctx
-  local tr_preview = state.active_track
-    and ((state.pinned_track and "[Pinned] " or "[Auto] ") .. state.active_track_name)
-    or "(No MIDI Track)"
-
-  ImGui.SetNextItemWidth(ctx, 175)
-  if ImGui.BeginCombo(ctx, "##track", tr_preview) then
-    if ImGui.Selectable(ctx, "Auto (Active MIDI Editor / Drum Track)", state.pinned_track == nil) then
-      state.pinned_track = nil
-      state.force_rebuild = true
+local function next_staff_mode(cur)
+  for idx, id in ipairs(STAFF_MODE_CYCLE) do
+    if id == cur then
+      return STAFF_MODE_CYCLE[(idx % #STAFF_MODE_CYCLE) + 1]
     end
-    ImGui.Separator(ctx)
-    local n_tr = reaper.CountTracks(0)
-    for i = 0, n_tr - 1 do
-      local tr = reaper.GetTrack(0, i)
-      local nm = string.format("%d: %s", i + 1, get_track_name(tr))
-      local is_sel = (state.pinned_track == tr)
-      if ImGui.Selectable(ctx, nm, is_sel) then
-        state.pinned_track = tr
+  end
+  return "auto"
+end
+
+local function draw_track_selector()
+  local ctx = state.ctx
+  local inst = state.instrument
+
+  if is_multi_track_preset(inst) then
+    local sel_cnt = 0
+    for _ in pairs(state.multi_tracks) do sel_cnt = sel_cnt + 1 end
+    local preview
+    if sel_cnt > 0 then
+      preview = string.format("Parts (%d): %s", sel_cnt, state.active_tracks_label)
+    elseif #state.active_tracks > 0 then
+      preview = "[Auto] " .. state.active_tracks_label
+    else
+      preview = "(No MIDI Track)"
+    end
+
+    ImGui.SetNextItemWidth(ctx, 210)
+    if ImGui.BeginCombo(ctx, "##tracks_multi", preview) then
+      if ImGui.Button(ctx, "Auto Matching") then
+        state.multi_tracks = {}
+        local n_tr = reaper.CountTracks(0)
+        for i = 0, n_tr - 1 do
+          local tr = reaper.GetTrack(0, i)
+          if score_track_for_instrument(tr, inst) >= 20 then
+            state.multi_tracks[get_track_guid(tr)] = true
+          end
+        end
         state.force_rebuild = true
       end
+      ImGui.SameLine(ctx)
+      if ImGui.Button(ctx, "Clear (Auto 1)") then
+        state.multi_tracks = {}
+        state.force_rebuild = true
+      end
+      ImGui.Separator(ctx)
+
+      local n_tr = reaper.CountTracks(0)
+      for i = 0, n_tr - 1 do
+        local tr = reaper.GetTrack(0, i)
+        local g = get_track_guid(tr)
+        local is_on = state.multi_tracks[g] == true
+        local lbl = string.format("%d: %s##mt_%d", i + 1, get_track_name(tr), i)
+        local chg, new_v = ImGui.Checkbox(ctx, lbl, is_on)
+        if chg then
+          if new_v then state.multi_tracks[g] = true else state.multi_tracks[g] = nil end
+          state.force_rebuild = true
+        end
+        if inst == "keyboards" and (new_v or is_on) then
+          ImGui.SameLine(ctx)
+          local cur_m = state.part_staff_modes[g] or "auto"
+          if ImGui.SmallButton(ctx, (STAFF_MODE_LABEL[cur_m] or "Auto") .. "##sm_" .. i) then
+            state.part_staff_modes[g] = next_staff_mode(cur_m)
+            state.force_rebuild = true
+          end
+        end
+      end
+      ImGui.EndCombo(ctx)
     end
-    ImGui.EndCombo(ctx)
+  else
+    local active_tr = state.active_tracks[1]
+    local tr_preview = active_tr
+      and ((state.pinned_track and "[Pinned] " or "[Auto] ") .. state.active_tracks_label)
+      or "(No MIDI Track)"
+
+    ImGui.SetNextItemWidth(ctx, 180)
+    if ImGui.BeginCombo(ctx, "##track", tr_preview) then
+      if ImGui.Selectable(ctx, "Auto (Active MIDI Editor / Matching Track)", state.pinned_track == nil) then
+        state.pinned_track = nil
+        state.force_rebuild = true
+      end
+      ImGui.Separator(ctx)
+      local n_tr = reaper.CountTracks(0)
+      for i = 0, n_tr - 1 do
+        local tr = reaper.GetTrack(0, i)
+        local nm = string.format("%d: %s", i + 1, get_track_name(tr))
+        local is_sel = (state.pinned_track == tr)
+        if ImGui.Selectable(ctx, nm, is_sel) then
+          state.pinned_track = tr
+          state.force_rebuild = true
+        end
+      end
+      ImGui.EndCombo(ctx)
+    end
   end
+end
+
+local function draw_toolbar()
+  local ctx = state.ctx
+
+  draw_combo("##instrument", 108, state.instrument, core.INSTRUMENT_PRESETS, function(v)
+    state.instrument = v
+    state.pinned_track = nil
+    save_pref("instrument", v)
+    state.force_rebuild = true
+  end)
 
   ImGui.SameLine(ctx)
-  draw_combo("##scope", 112, state.scope, SCOPE_OPTIONS, function(v)
+  draw_track_selector()
+
+  ImGui.SameLine(ctx)
+  draw_combo("##scope", 118, state.scope, SCOPE_OPTIONS, function(v)
     state.scope = v; save_pref("scope", v); state.force_rebuild = true
   end)
 
-  ImGui.SameLine(ctx)
-  draw_combo("##map", 140, state.map_id, core.DRUM_MAP_LIST, function(v)
-    state.map_id = v; save_pref("map_id", v); state.force_rebuild = true
-  end)
+  local inst = state.instrument
+  if inst == "drums" then
+    ImGui.SameLine(ctx)
+    draw_combo("##map", 136, state.map_id, core.DRUM_MAP_LIST, function(v)
+      state.map_id = v; save_pref("map_id", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##drum_style", 118, state.drum_style, DRUM_STYLE_OPTIONS, function(v)
+      state.drum_style = v; save_pref("drum_style", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##voices", 122, state.voice_mode, DRUM_VOICE_OPTIONS, function(v)
+      state.voice_mode = v; save_pref("voice_mode", v); state.force_rebuild = true
+    end)
+  elseif inst == "guitar" then
+    ImGui.SameLine(ctx)
+    draw_combo("##gtr_view", 104, state.guitar_view, core.GUITAR_VIEWS, function(v)
+      state.guitar_view = v; save_pref("guitar_view", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##gtr_tuning", 142, state.guitar_tuning, core.GUITAR_TUNINGS, function(v)
+      state.guitar_tuning = v; save_pref("guitar_tuning", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##capo", 86, state.capo, core.CAPO_OPTIONS, function(v)
+      state.capo = v; save_pref("capo", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##gtr_chords", 138, state.guitar_chords, core.CHORD_MODES_GUITAR, function(v)
+      state.guitar_chords = v; save_pref("guitar_chords", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##key_sig", 86, state.key_sig, core.KEY_SIGNATURES, function(v)
+      state.key_sig = v; save_pref("key_sig", v); state.force_rebuild = true
+    end)
+  elseif inst == "bass" then
+    ImGui.SameLine(ctx)
+    draw_combo("##bass_view", 104, state.bass_view, core.BASS_VIEWS, function(v)
+      state.bass_view = v; save_pref("bass_view", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##bass_tuning", 162, state.bass_tuning, core.BASS_TUNINGS, function(v)
+      state.bass_tuning = v; save_pref("bass_tuning", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##bass_chords", 110, state.bass_chords, core.CHORD_MODES_BASIC, function(v)
+      state.bass_chords = v; save_pref("bass_chords", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##key_sig", 86, state.key_sig, core.KEY_SIGNATURES, function(v)
+      state.key_sig = v; save_pref("key_sig", v); state.force_rebuild = true
+    end)
+  elseif inst == "keyboards" then
+    ImGui.SameLine(ctx)
+    draw_combo("##kb_layout", 138, state.kb_layout, core.KB_LAYOUTS, function(v)
+      state.kb_layout = v; save_pref("kb_layout", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##split", 90, state.split_pitch, core.SPLIT_OPTIONS, function(v)
+      state.split_pitch = v; save_pref("split_pitch", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##kb_chords", 110, state.kb_chords, core.CHORD_MODES_BASIC, function(v)
+      state.kb_chords = v; save_pref("kb_chords", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##key_sig", 86, state.key_sig, core.KEY_SIGNATURES, function(v)
+      state.key_sig = v; save_pref("key_sig", v); state.force_rebuild = true
+    end)
+  elseif inst == "vocals" then
+    ImGui.SameLine(ctx)
+    draw_combo("##vocal_clef", 132, state.vocal_clef, core.VOCAL_CLEFS, function(v)
+      state.vocal_clef = v; save_pref("vocal_clef", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##vocal_chords", 110, state.vocal_chords, core.CHORD_MODES_BASIC, function(v)
+      state.vocal_chords = v; save_pref("vocal_chords", v); state.force_rebuild = true
+    end)
+    ImGui.SameLine(ctx)
+    draw_combo("##key_sig", 86, state.key_sig, core.KEY_SIGNATURES, function(v)
+      state.key_sig = v; save_pref("key_sig", v); state.force_rebuild = true
+    end)
+  end
 
-  ImGui.SameLine(ctx)
-  draw_combo("##style", 122, state.style, STYLE_OPTIONS, function(v)
-    state.style = v; save_pref("style", v); state.force_rebuild = true
-  end)
-
-  ImGui.SameLine(ctx)
-  draw_combo("##voices", 122, state.voice_mode, VOICE_OPTIONS, function(v)
-    state.voice_mode = v; save_pref("voice_mode", v); state.force_rebuild = true
-  end)
-
-  ImGui.SameLine(ctx)
   draw_combo("##view", 132, state.layout_mode, VIEW_OPTIONS, function(v)
     state.layout_mode = v; save_pref("layout_mode", v); state.force_rebuild = true
   end)
@@ -1089,11 +1443,14 @@ end
 
 local function update_reactive_tracking()
   local now = reaper.time_precise()
-  local tr = resolve_target_track()
-  state.active_track = tr
-  state.active_track_name = tr and get_track_name(tr) or ""
+  local tracks = resolve_target_tracks()
+  state.active_tracks = tracks
 
-  local h = compute_state_hash(tr)
+  local names = {}
+  for _, tr in ipairs(tracks) do names[#names + 1] = get_track_name(tr) end
+  state.active_tracks_label = (#names > 0) and table.concat(names, ", ") or ""
+
+  local h = compute_state_hash(tracks)
   if state.force_rebuild or h ~= state.last_state_hash then
     state.last_state_hash = h
     state.dirty_since = state.force_rebuild and (now - 1.0) or now
@@ -1102,10 +1459,10 @@ local function update_reactive_tracking()
 
   if state.dirty_since and not state.running_job and (now - state.dirty_since) >= 0.25 then
     state.dirty_since = nil
-    if tr then
-      trigger_ui_compile(tr)
+    if #tracks > 0 then
+      trigger_ui_compile(tracks)
     else
-      state.status_text = "Select or create a MIDI drum track."
+      state.status_text = "Select or create a MIDI track."
     end
   end
 
@@ -1115,7 +1472,7 @@ end
 local function loop()
   update_reactive_tracking()
 
-  ImGui.SetNextWindowSize(state.ctx, 1240, 740, ImGui.Cond_FirstUseEver)
+  ImGui.SetNextWindowSize(state.ctx, 1280, 760, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(state.ctx, APP_TITLE, true)
   if visible then
     draw_toolbar()
