@@ -440,6 +440,76 @@ local PC_MINOR_KEY = {
   [11] = { id = "Bm",  ly = "b \\minor",   flats = false },
 }
 
+local ALL_KEYS_24 = {}
+for root = 0, 11 do
+  local mj = PC_MAJOR_KEY[root]
+  local mn = PC_MINOR_KEY[root]
+  ALL_KEYS_24[#ALL_KEYS_24 + 1] = { key = mj, root = root, is_minor = false, fifths = (root * 7) % 12 }
+  ALL_KEYS_24[#ALL_KEYS_24 + 1] = { key = mn, root = root, is_minor = true,  fifths = (((root + 3) % 12) * 7) % 12 }
+end
+
+local function normalize_profile(prof)
+  local mean = 0
+  for i = 1, 12 do mean = mean + prof[i] end
+  mean = mean / 12.0
+  local norm_sq = 0
+  local out = {}
+  for i = 1, 12 do
+    local d = prof[i] - mean
+    out[i] = d
+    norm_sq = norm_sq + d * d
+  end
+  local denom = math.sqrt(norm_sq)
+  if denom > 0 then
+    for i = 1, 12 do out[i] = out[i] / denom end
+  end
+  return out
+end
+
+local NORM_MAJOR = normalize_profile(MAJOR_PROFILE)
+local NORM_MINOR = normalize_profile(MINOR_PROFILE)
+
+local function pearson_key_scores(hist)
+  local mean = 0
+  for i = 1, 12 do mean = mean + hist[i] end
+  mean = mean / 12.0
+  local var = 0
+  local centered = {}
+  for i = 1, 12 do
+    local d = hist[i] - mean
+    centered[i] = d
+    var = var + d * d
+  end
+  local scores = {}
+  if var < 1e-9 then
+    for k = 1, 24 do scores[k] = 0.0 end
+    return scores
+  end
+  local inv_sd = 1.0 / math.sqrt(var)
+  for k = 1, 24 do
+    local entry = ALL_KEYS_24[k]
+    local prof = entry.is_minor and NORM_MINOR or NORM_MAJOR
+    local root = entry.root
+    local dot = 0
+    for i = 0, 11 do
+      dot = dot + centered[((root + i) % 12) + 1] * prof[i + 1]
+    end
+    scores[k] = dot * inv_sd
+  end
+  return scores
+end
+
+local function key_transition_penalty(k1, k2)
+  if k1 == k2 then return 0.0 end
+  local e1, e2 = ALL_KEYS_24[k1], ALL_KEYS_24[k2]
+  if e1.root == e2.root then return 0.55 end
+  local df = math.abs(e1.fifths - e2.fifths)
+  if df > 6 then df = 12 - df end
+  if df == 0 then return 0.50 end
+  if df == 1 then return 0.70 end
+  return 1.15
+end
+
 function M.detect_key(all_notes, key_sig_opt)
   if key_sig_opt and key_sig_opt ~= "auto" and KEY_BY_ID[key_sig_opt] then
     return KEY_BY_ID[key_sig_opt]
@@ -458,27 +528,124 @@ function M.detect_key(all_notes, key_sig_opt)
   end
   if total <= 0 then return PC_MAJOR_KEY[0] end
 
-  local best_score = -math.huge
-  local best_key = PC_MAJOR_KEY[0]
+  local scores = pearson_key_scores(hist)
+  local best_k = 1
+  local best_s = scores[1]
+  for k = 2, 24 do
+    if scores[k] > best_s then
+      best_s = scores[k]
+      best_k = k
+    end
+  end
+  return ALL_KEYS_24[best_k].key
+end
 
-  for root = 0, 11 do
-    local maj_s, min_s = 0, 0
-    for i = 0, 11 do
-      local w = hist[((root + i) % 12) + 1]
-      maj_s = maj_s + w * MAJOR_PROFILE[i + 1]
-      min_s = min_s + w * MINOR_PROFILE[i + 1]
+function M.detect_key_map(measures, all_notes, key_sig_opt)
+  local n_meas = measures and #measures or 0
+  if key_sig_opt and key_sig_opt ~= "auto" and KEY_BY_ID[key_sig_opt] then
+    local km = {}
+    for i = 1, math.max(1, n_meas) do km[i] = KEY_BY_ID[key_sig_opt] end
+    return km
+  end
+  if n_meas == 0 or not all_notes or #all_notes == 0 then
+    local km = {}
+    for i = 1, math.max(1, n_meas) do km[i] = PC_MAJOR_KEY[0] end
+    return km
+  end
+
+  if n_meas <= 3 then
+    local k = M.detect_key(all_notes, "auto")
+    local km = {}
+    for i = 1, n_meas do km[i] = k end
+    return km
+  end
+
+  local WIN_BARS = 2
+  local windows = {}
+  local idx = 1
+  while idx <= n_meas do
+    local w_end = math.min(n_meas, idx + WIN_BARS - 1)
+    windows[#windows + 1] = {
+      m_start = idx,
+      m_end = w_end,
+      qn_start = measures[idx].qn_start,
+      qn_end = measures[w_end].qn_end,
+    }
+    idx = w_end + 1
+  end
+
+  local win_scores = {}
+  for w_idx, win in ipairs(windows) do
+    local hist = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+    local total = 0
+    for _, n in ipairs(all_notes) do
+      local ns = n.qn or 0
+      local ne = (n.end_qn and n.end_qn > ns) and n.end_qn or (ns + 0.5)
+      if ne > win.qn_start + 1e-5 and ns < win.qn_end - 1e-5 then
+        local a = math.max(ns, win.qn_start)
+        local b = math.min(ne, win.qn_end)
+        local dur = math.max(0.05, math.min(4.0, b - a))
+        local pc = (math.floor((n.pitch or 60) + 0.5) % 12) + 1
+        hist[pc] = hist[pc] + dur
+        total = total + dur
+      end
     end
-    if maj_s > best_score then
-      best_score = maj_s
-      best_key = PC_MAJOR_KEY[root]
-    end
-    if min_s > best_score then
-      best_score = min_s
-      best_key = PC_MINOR_KEY[root]
+    if total < 0.05 then
+      local z = {}
+      for k = 1, 24 do z[k] = 0.0 end
+      win_scores[w_idx] = z
+    else
+      win_scores[w_idx] = pearson_key_scores(hist)
     end
   end
 
-  return best_key
+  local W = #windows
+  local dp = {}
+  local back = {}
+  dp[1] = {}
+  back[1] = {}
+  for k = 1, 24 do
+    dp[1][k] = win_scores[1][k]
+    back[1][k] = 0
+  end
+
+  for w = 2, W do
+    dp[w] = {}
+    back[w] = {}
+    for k = 1, 24 do
+      local best_v = -math.huge
+      local best_prev = 1
+      for prev_k = 1, 24 do
+        local v = dp[w - 1][prev_k] - key_transition_penalty(prev_k, k)
+        if v > best_v then
+          best_v = v
+          best_prev = prev_k
+        end
+      end
+      dp[w][k] = best_v + win_scores[w][k]
+      back[w][k] = best_prev
+    end
+  end
+
+  local best_last = 1
+  for k = 2, 24 do
+    if dp[W][k] > dp[W][best_last] then best_last = k end
+  end
+
+  local win_keys = {}
+  local cur = best_last
+  for w = W, 1, -1 do
+    win_keys[w] = ALL_KEYS_24[cur].key
+    cur = back[w][cur]
+  end
+
+  local key_map = {}
+  for w, win in ipairs(windows) do
+    for mi = win.m_start, win.m_end do
+      key_map[mi] = win_keys[w]
+    end
+  end
+  return key_map
 end
 
 local CHORD_TEMPLATES = {
@@ -886,29 +1053,325 @@ function M.preprocess_fretted_notes(notes, art_cfg)
   return out
 end
 
-local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, accent_first, dead_note, pm_mark)
+function M.filter_non_fretted_notes(notes, opts)
+  if not notes or #notes == 0 then return {} end
+  opts = opts or {}
+  if opts.filter_keyswitches == false then return notes end
+  local is_custom = (opts.art_profile == "custom")
+  local lo_cut = is_custom and (tonumber(opts.ks_max_pitch) or 20) or 20
+  local hi_cut = is_custom and (tonumber(opts.fx_min_pitch) or 109) or 109
+  local out = {}
+  for _, n in ipairs(notes) do
+    local p = math.floor((n.pitch or 60) + 0.5)
+    if p > lo_cut and p < hi_cut then
+      out[#out + 1] = n
+    end
+  end
+  return out
+end
+
+local function generate_voicing_candidates(pitches, open_p, n_str, max_fret)
+  local n_p = #pitches
+  local cands = {}
+
+  if n_p == 1 then
+    local p = pitches[1]
+    for s_idx = 1, n_str do
+      local fret = p - open_p[s_idx]
+      if fret >= 0 and fret <= max_fret then
+        local ly_str = n_str - s_idx + 1
+        local icost = (fret == 0) and -0.5 or (0.08 * fret + (fret > 15 and (fret - 15) * 0.35 or 0))
+        cands[#cands + 1] = {
+          map = { [p] = ly_str },
+          frets = { [p] = fret },
+          anchor = fret,
+          avg_str = ly_str,
+          all_open = (fret == 0),
+          icost = icost,
+        }
+      end
+    end
+    return cands
+  end
+
+  local function search(idx, min_s, chosen_s, chosen_f, max_span)
+    if idx > n_p then
+      local min_f, max_f, sum_f, n_fretted = 99, -1, 0, 0
+      local open_cnt = 0
+      local map, frets = {}, {}
+      local str_sum = 0
+      local str_gaps = 0
+      for k = 1, n_p do
+        local p = pitches[k]
+        local s_i = chosen_s[k]
+        local f = chosen_f[k]
+        local ly_str = n_str - s_i + 1
+        map[p] = ly_str
+        frets[p] = f
+        str_sum = str_sum + ly_str
+        if k > 1 then
+          local gap = (chosen_s[k] - chosen_s[k - 1]) - 1
+          if gap > 0 then str_gaps = str_gaps + gap end
+        end
+        if f == 0 then
+          open_cnt = open_cnt + 1
+        else
+          if f < min_f then min_f = f end
+          if f > max_f then max_f = f end
+          sum_f = sum_f + f
+          n_fretted = n_fretted + 1
+        end
+      end
+      local span = (n_fretted >= 2) and (max_f - min_f) or 0
+      local avg_f = (n_fretted > 0) and (sum_f / n_fretted) or 0
+      local icost = 0.08 * avg_f
+        + 0.75 * span
+        + 4.5 * str_gaps
+        - 0.45 * open_cnt
+        + ((max_f > 15) and (max_f - 15) * 0.35 or 0)
+      cands[#cands + 1] = {
+        map = map,
+        frets = frets,
+        anchor = (n_fretted > 0) and ((min_f + max_f) * 0.5) or 0,
+        avg_str = str_sum / n_p,
+        all_open = (n_fretted == 0),
+        icost = icost,
+      }
+      return
+    end
+
+    local p = pitches[idx]
+    for s_idx = min_s, n_str - (n_p - idx) do
+      local fret = p - open_p[s_idx]
+      if fret >= 0 and fret <= max_fret then
+        local ok = true
+        if fret > 0 then
+          for k = 1, idx - 1 do
+            local pf = chosen_f[k]
+            if pf > 0 then
+              local lo = math.min(pf, fret)
+              local hi = math.max(pf, fret)
+              local lim = (lo >= 7) and (max_span + 1) or max_span
+              if (hi - lo) > lim then
+                ok = false
+                break
+              end
+            end
+          end
+        end
+        if ok then
+          chosen_s[idx] = s_idx
+          chosen_f[idx] = fret
+          search(idx + 1, s_idx + 1, chosen_s, chosen_f, max_span)
+        end
+      end
+    end
+  end
+
+  search(1, 1, {}, {}, 4)
+  if #cands == 0 then
+    search(1, 1, {}, {}, 7)
+  end
+  table.sort(cands, function(a, b) return a.icost < b.icost end)
+  if #cands > 12 then
+    local trimmed = {}
+    for i = 1, 12 do trimmed[i] = cands[i] end
+    return trimmed
+  end
+  return cands
+end
+
+function M.optimize_tab_fingerings(meas_slices, tuning_pitches, capo)
+  local str_maps = {}
+  if not tuning_pitches or #tuning_pitches == 0 then return str_maps end
+  local n_str = #tuning_pitches
+  local cap = tonumber(capo) or 0
+  local open_p = {}
+  for i = 1, n_str do open_p[i] = tuning_pitches[i] + cap end
+
+  local flat = {}
+  for mi = 1, #meas_slices do
+    for _, sl in ipairs(meas_slices[mi]) do
+      flat[#flat + 1] = sl
+    end
+  end
+  if #flat == 0 then return str_maps end
+
+  -- Expand each voicing into (voicing, hand_pos) states where hand_pos is the index-finger fret
+  -- covering a natural 4-fret box [hand_pos, hand_pos + 3] with zero arm movement.
+  local all_states = {}
+  for i, sl in ipairs(flat) do
+    local cands = generate_voicing_candidates(sl.pitches, open_p, n_str, 22)
+    local states = {}
+    for _, c in ipairs(cands) do
+      if c.all_open then
+        states[#states + 1] = { cand = c, pos = 0 }
+      else
+        local min_f, max_f = 99, 0
+        for _, f in pairs(c.frets) do
+          if f > 0 then
+            if f < min_f then min_f = f end
+            if f > max_f then max_f = f end
+          end
+        end
+        local lo_pos = math.max(1, max_f - 3)
+        local hi_pos = math.min(19, min_f)
+        if lo_pos > hi_pos then
+          states[#states + 1] = { cand = c, pos = math.max(1, min_f) }
+        else
+          for pos = lo_pos, hi_pos do
+            states[#states + 1] = { cand = c, pos = pos }
+          end
+        end
+      end
+    end
+    if #states == 0 then
+      states[1] = { cand = { map = {}, frets = {}, anchor = 0, avg_str = n_str * 0.5, all_open = true, icost = 0 }, pos = 0 }
+    end
+    all_states[i] = states
+  end
+
+  local dp = {}
+  local back = {}
+  dp[1] = {}
+  back[1] = {}
+  for j, st in ipairs(all_states[1]) do
+    dp[1][j] = st.cand.icost
+    back[1][j] = 0
+  end
+
+  for i = 2, #flat do
+    local prev_sl = flat[i - 1]
+    local prev_states = all_states[i - 1]
+    local cur_states = all_states[i]
+    dp[i] = {}
+    back[i] = {}
+
+    for j, sb in ipairs(cur_states) do
+      local cb = sb.cand
+      local best_cost = math.huge
+      local best_k = 1
+      for k, sa in ipairs(prev_states) do
+        local ca = sa.cand
+        local s_dist = math.abs(cb.avg_str - ca.avg_str)
+        local tcost
+        if cb.all_open then
+          tcost = 0.2 * s_dist
+        else
+          local pos_shift = (sa.pos == 0) and 0.0 or math.abs(sb.pos - sa.pos)
+          local skip_pen = (s_dist > 1.0) and (1.1 * (s_dist - 1.0)) or 0.0
+          -- Staying inside the exact same 4-fret box (pos_shift == 0) has ZERO arm shift cost!
+          tcost = 2.4 * pos_shift + 0.25 * s_dist + skip_pen
+        end
+        if prev_sl.tie_pitches then
+          for p in pairs(prev_sl.tie_pitches) do
+            if ca.map[p] and cb.map[p] and ca.map[p] ~= cb.map[p] then
+              tcost = tcost + 50.0
+            end
+          end
+        end
+        local total = dp[i - 1][k] + tcost + cb.icost
+        if total < best_cost then
+          best_cost = total
+          best_k = k
+        end
+      end
+      dp[i][j] = best_cost
+      back[i][j] = best_k
+    end
+  end
+
+  local best_last = 1
+  local N = #flat
+  for j = 2, #all_states[N] do
+    if dp[N][j] < dp[N][best_last] then best_last = j end
+  end
+
+  local cur = best_last
+  for i = N, 1, -1 do
+    local chosen = all_states[i][cur]
+    if chosen and chosen.cand and chosen.cand.map then
+      str_maps[flat[i]] = chosen.cand.map
+    end
+    cur = back[i][cur]
+  end
+
+  return str_maps
+end
+
+local TICKS_DUR_TOKEN = {
+  [96] = "1",
+  [72] = "2.",
+  [48] = "2",
+  [36] = "4.",
+  [24] = "4",
+  [18] = "8.",
+  [12] = "8",
+  [9]  = "16.",
+  [6]  = "16",
+  [3]  = "32",
+}
+local TICKS_HIT_DURS = { 96, 72, 48, 36, 24, 18, 12, 9, 6, 3 }
+local TRIPLET_DUR_TOKEN = { [24] = "4.", [16] = "4", [8] = "8" }
+local TRIPLET_DURS = { 16, 8 }
+
+local function format_pitched_chord(pitches, prefer_flats, tie_pitches, str_map, all_tied)
+  if #pitches == 1 then
+    local p = pitches[1]
+    local s = M.midi_to_ly_pitch(p, prefer_flats)
+    local post = ""
+    if str_map and str_map[p] then post = "\\" .. tostring(str_map[p]) end
+    local has_tie = all_tied or (tie_pitches and tie_pitches[p])
+    if has_tie then post = post .. "~" end
+    return s, post
+  end
+  local parts = {}
+  for _, p in ipairs(pitches) do
+    local s = M.midi_to_ly_pitch(p, prefer_flats)
+    if str_map and str_map[p] then s = s .. "\\" .. tostring(str_map[p]) end
+    if (not all_tied) and tie_pitches and tie_pitches[p] then
+      s = s .. "~"
+    end
+    parts[#parts + 1] = s
+  end
+  return "<" .. table.concat(parts, " ") .. ">", all_tied and "~" or ""
+end
+
+local function emit_rest_span_ticks(tokens, a, b, beats_u, num, denom)
+  if a >= b then return end
+  local ua = math.floor(a / 3 + 0.5)
+  local ub = math.floor(b / 3 + 0.5)
+  if ub > ua then
+    emit_rest_span(tokens, ua, ub, beats_u, num, denom)
+  end
+end
+
+local function emit_pitched_span_ticks(tokens, sl, a, b, beats_t, m_ticks, prefer_flats, str_map, accent_first, dead_note, pm_mark)
   local cur = a
   local is_first = true
   while cur < b do
-    local nb = next_beat_after(cur, beats)
+    local nb = next_beat_after(cur, beats_t)
     local seg_end = math.min(b, nb)
-    if cur == 0 and b == m_units and DUR_TOKEN[b] then
+    if cur == 0 and b == m_ticks and TICKS_DUR_TOKEN[b] then
       seg_end = b
-    elseif cur == 0 and b >= 16 and m_units == 32 and b == 16 then
-      seg_end = 16
-    elseif cur == 16 and b == 32 and m_units == 32 then
-      seg_end = 32
+    elseif cur == 0 and b == 48 and m_ticks == 96 then
+      seg_end = 48
+    elseif cur == 48 and b == 96 and m_ticks == 96 then
+      seg_end = 96
     end
     local rem = seg_end - cur
     while rem > 0 do
-      local chosen = 1
-      for _, d in ipairs(HIT_DURS) do
+      local chosen = 3
+      for _, d in ipairs(TICKS_HIT_DURS) do
         if d <= rem then
           chosen = d
           break
         end
       end
       local is_last_chunk = (cur + chosen >= b)
+      local body, outer_tie = format_pitched_chord(
+        sl.pitches, prefer_flats, is_last_chunk and sl.tie_pitches or nil, str_map, not is_last_chunk
+      )
       local prefix = (dead_note and is_first) and "\\deadNote " or ""
       local accent = (accent_first and is_first) and "->" or ""
       local pm_suffix = ""
@@ -921,8 +1384,7 @@ local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, 
           pm_suffix = "\\stopTextSpan"
         end
       end
-      local tie = ((not is_last_chunk) or tie_after) and "~" or ""
-      tokens[#tokens + 1] = prefix .. body .. DUR_TOKEN[chosen] .. accent .. pm_suffix .. tie
+      tokens[#tokens + 1] = prefix .. body .. TICKS_DUR_TOKEN[chosen] .. accent .. pm_suffix .. outer_tie
       cur = cur + chosen
       rem = rem - chosen
       is_first = false
@@ -930,133 +1392,281 @@ local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, 
   end
 end
 
+local function emit_triplet_beat_tokens(tokens, b0, b1, beat_slices, prefer_flats, str_maps, pm_marks, allow_dead, allow_accents)
+  if #beat_slices == 0 then
+    tokens[#tokens + 1] = "r4"
+    return
+  end
+  local inner = {}
+  local cur = b0
+  local function emit_trip_rest(ra, rb)
+    local rem = rb - ra
+    while rem >= 8 do
+      if rem >= 16 and ra == b0 then
+        inner[#inner + 1] = "r4"
+        rem = rem - 16
+        ra = ra + 16
+      else
+        inner[#inner + 1] = "r8"
+        rem = rem - 8
+        ra = ra + 8
+      end
+    end
+  end
+
+  for _, sl in ipairs(beat_slices) do
+    if sl.a > cur then
+      emit_trip_rest(cur, sl.a)
+    end
+    local span = sl.b - sl.a
+    local is_dead = allow_dead and sl.is_onset and (sl.is_dead == true)
+    local is_acc = allow_accents and sl.is_onset and (
+      (sl.is_accent ~= nil and sl.is_accent) or (sl.is_accent == nil and sl.max_vel >= 116)
+    )
+    local pm_mark = pm_marks and pm_marks[sl] or nil
+    local smap = str_maps and str_maps[sl] or nil
+
+    local rem = span
+    local is_first = true
+    while rem >= 8 do
+      local chosen = (rem == 24) and 24 or ((rem >= 16) and 16 or 8)
+      local is_last_chunk = (rem - chosen < 8)
+      local body, outer_tie = format_pitched_chord(
+        sl.pitches, prefer_flats, is_last_chunk and sl.tie_pitches or nil, smap, not is_last_chunk
+      )
+      local prefix = (is_dead and is_first) and "\\deadNote " or ""
+      local accent = (is_acc and is_first) and "->" or ""
+      local pm_suffix = ""
+      if is_first and pm_mark then
+        if pm_mark == "single" then
+          pm_suffix = '^\\markup { \\bold \\fontsize #-2 "P.M." }'
+        elseif pm_mark == "start" then
+          pm_suffix = "\\startTextSpan"
+        elseif pm_mark == "stop" then
+          pm_suffix = "\\stopTextSpan"
+        end
+      end
+      inner[#inner + 1] = prefix .. body .. TRIPLET_DUR_TOKEN[chosen] .. accent .. pm_suffix .. outer_tie
+      rem = rem - chosen
+      is_first = false
+    end
+    cur = sl.b
+  end
+  if cur < b1 then
+    emit_trip_rest(cur, b1)
+  end
+  tokens[#tokens + 1] = "\\tuplet 3/2 { " .. table.concat(inner, " ") .. " }"
+end
+
 local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
   opts = opts or {}
   local n_meas = #m_specs
   local m_offsets = {}
-  local total_units = 0
+  local m_ticks_list = {}
+  local beats_t_list = {}
+  local total_ticks = 0
   for i = 1, n_meas do
-    m_offsets[i] = total_units
-    total_units = total_units + m_specs[i].m_units
+    m_offsets[i] = total_ticks
+    local mt = m_specs[i].m_units * 3
+    m_ticks_list[i] = mt
+    local bt = {}
+    for k, b in ipairs(m_specs[i].beats) do bt[k] = b * 3 end
+    beats_t_list[i] = bt
+    total_ticks = total_ticks + mt
   end
 
-  local raw_buckets = {}
+  local step_s = (grid_div == 32) and 3 or 6
+  local detect_triplets = (opts.detect_triplets ~= false)
+  local beat_is_triplet = {}
+  for mi = 1, n_meas do beat_is_triplet[mi] = {} end
+
+  -- Pass 1: Collect raw fractional tick onsets per beat and choose straight vs triplet grid
+  local beat_onsets = {}
   for _, n in ipairs(notes or {}) do
     local mi = find_measure_idx(opts.measures, n.qn)
     if mi then
       local ms = m_specs[mi]
-      local step = (grid_div == 32 or (ms.m_units % 2 ~= 0)) and 1 or 2
       local qn_len = ms.spec.qn_end - ms.spec.qn_start
-      local raw_u = (qn_len > 1e-6) and (((n.qn - ms.spec.qn_start) / qn_len) * ms.m_units) or 0
-      local u = math.floor(raw_u / step + 0.5) * step
-      if u < 0 then u = 0 end
-      local gu = m_offsets[mi] + u
-      if gu >= total_units then
-        gu = math.max(0, total_units - step)
+      local raw_t = (qn_len > 1e-6) and (((n.qn - ms.spec.qn_start) / qn_len) * m_ticks_list[mi]) or 0
+      if detect_triplets then
+        local bt = beats_t_list[mi]
+        for bi = 1, #bt - 1 do
+          local b0, b1 = bt[bi], bt[bi + 1]
+          if (b1 - b0) == 24 and raw_t >= b0 - 1.5 and raw_t < b1 - 1.5 then
+            local key = mi * 64 + bi
+            local arr = beat_onsets[key]
+            if not arr then arr = {}; beat_onsets[key] = arr end
+            arr[#arr + 1] = math.max(0, math.min(24, raw_t - b0))
+            break
+          end
+        end
+      end
+    end
+  end
+
+  if detect_triplets then
+    for key, arr in pairs(beat_onsets) do
+      local mi = math.floor(key / 64)
+      local bi = key % 64
+      local err_s, err_t, trip_hits = 0, 0, 0
+      for _, rel in ipairs(arr) do
+        local qs = math.floor(rel / step_s + 0.5) * step_s
+        local qt = math.floor(rel / 8 + 0.5) * 8
+        err_s = err_s + math.abs(rel - qs)
+        err_t = err_t + math.abs(rel - qt)
+        if qt == 8 or qt == 16 then trip_hits = trip_hits + 1 end
+      end
+      if trip_hits >= 1 and (err_t + 0.85) < err_s then
+        beat_is_triplet[mi][bi] = true
+      end
+    end
+  end
+
+  local function snap_tick(mi, raw_t)
+    local bt = beats_t_list[mi]
+    local mt = m_ticks_list[mi]
+    local clamped = math.max(0, math.min(mt, raw_t))
+    for bi = 1, #bt - 1 do
+      local b0, b1 = bt[bi], bt[bi + 1]
+      if clamped >= b0 and clamped <= b1 then
+        local st = beat_is_triplet[mi][bi] and 8 or ((m_specs[mi].m_units % 2 ~= 0) and 3 or step_s)
+        local rel = clamped - b0
+        local q = math.floor(rel / st + 0.5) * st
+        return b0 + math.min(b1 - b0, q), st
+      end
+    end
+    local q = math.floor(clamped / step_s + 0.5) * step_s
+    return math.min(mt, q), step_s
+  end
+
+  -- Pass 2: Snap every note start & end to its beat's grid (straight or triplet)
+  local snapped = {}
+  local bound_set = {}
+  for mi = 1, n_meas do
+    bound_set[m_offsets[mi]] = true
+    bound_set[m_offsets[mi] + m_ticks_list[mi]] = true
+    local bt = beats_t_list[mi]
+    for bi = 1, #bt - 1 do
+      if beat_is_triplet[mi][bi] then
+        bound_set[m_offsets[mi] + bt[bi]] = true
+        bound_set[m_offsets[mi] + bt[bi + 1]] = true
+      end
+    end
+  end
+
+  for _, n in ipairs(notes or {}) do
+    local mi = find_measure_idx(opts.measures, n.qn)
+    if mi then
+      local ms = m_specs[mi]
+      local qn_len = ms.spec.qn_end - ms.spec.qn_start
+      local raw_t = (qn_len > 1e-6) and (((n.qn - ms.spec.qn_start) / qn_len) * m_ticks_list[mi]) or 0
+      local st_local, st_step = snap_tick(mi, raw_t)
+      local start_g = m_offsets[mi] + st_local
+      if start_g >= total_ticks then
+        start_g = math.max(0, total_ticks - st_step)
       end
 
       local end_qn = (n.end_qn and n.end_qn > n.qn) and n.end_qn or (n.qn + 0.25)
       local end_mi = find_measure_idx(opts.measures, end_qn) or mi
       local ems = m_specs[end_mi]
       local eqlen = ems.spec.qn_end - ems.spec.qn_start
-      local eraw = (eqlen > 1e-6) and (((end_qn - ems.spec.qn_start) / eqlen) * ems.m_units) or ems.m_units
-      local eu = math.floor(eraw / step + 0.5) * step
-      local end_gu = math.min(total_units, m_offsets[end_mi] + eu)
-      if end_gu <= gu then end_gu = math.min(total_units, gu + step) end
-
-      local b = raw_buckets[gu]
-      if not b then
-        b = {
-          start_u = gu,
-          end_u = end_gu,
-          pitches = {},
-          max_vel = 0,
-          qn = n.qn,
-          is_pm = false,
-          is_dead = false,
-          is_accent = false,
-        }
-        raw_buckets[gu] = b
-      else
-        if end_gu > b.end_u then b.end_u = end_gu end
+      local eraw = (eqlen > 1e-6) and (((end_qn - ems.spec.qn_start) / eqlen) * m_ticks_list[end_mi]) or m_ticks_list[end_mi]
+      local et_local = snap_tick(end_mi, eraw)
+      local end_g = math.min(total_ticks, m_offsets[end_mi] + et_local)
+      if end_g <= start_g then
+        end_g = math.min(total_ticks, start_g + st_step)
       end
+
       local p = math.floor((n.pitch or 60) + 0.5)
       if opts.min_pitch and p < opts.min_pitch then
         while p < opts.min_pitch do p = p + 12 end
       end
-      b.pitches[p] = true
-      local vel = n.vel or 90
-      if vel > b.max_vel then b.max_vel = vel end
-      if n.is_pm then b.is_pm = true end
-      if n.is_dead then b.is_dead = true end
-      if n.is_accent then b.is_accent = true end
+
+      snapped[#snapped + 1] = {
+        start_g = start_g,
+        end_g = end_g,
+        pitch = p,
+        vel = n.vel or 90,
+        qn = n.qn,
+        is_pm = n.is_pm,
+        is_dead = n.is_dead,
+        is_accent = n.is_accent,
+      }
+      bound_set[start_g] = true
+      bound_set[end_g] = true
     end
   end
 
-  local events = {}
-  for _, b in pairs(raw_buckets) do
-    local plist = {}
-    for p in pairs(b.pitches) do plist[#plist + 1] = p end
-    table.sort(plist)
-    b.pitch_list = plist
-    events[#events + 1] = b
-  end
-  table.sort(events, function(a, b) return a.start_u < b.start_u end)
-
-  for i = 1, #events - 1 do
-    if events[i].end_u > events[i + 1].start_u then
-      events[i].end_u = events[i + 1].start_u
-    end
-  end
+  local bounds = {}
+  for t in pairs(bound_set) do bounds[#bounds + 1] = t end
+  table.sort(bounds)
 
   local meas_slices = {}
-  for i = 1, n_meas do
-    meas_slices[i] = {}
-  end
+  for i = 1, n_meas do meas_slices[i] = {} end
+  meas_slices.triplet_beats = beat_is_triplet
+  meas_slices.beats_t_list = beats_t_list
+  meas_slices.m_ticks_list = m_ticks_list
 
-  for _, ev in ipairs(events) do
-    local cur = ev.start_u
-    local is_first_seg = true
-    for mi = 1, n_meas do
-      local ms_start = m_offsets[mi]
-      local ms_end = ms_start + m_specs[mi].m_units
-      if ev.end_u > ms_start and cur < ms_end then
-        local seg_a = math.max(cur, ms_start) - ms_start
-        local seg_b = math.min(ev.end_u, ms_end) - ms_start
-        local continues = (ev.end_u > ms_end)
-        if seg_b > seg_a then
-          meas_slices[mi][#meas_slices[mi] + 1] = {
-            a = seg_a,
-            b = seg_b,
-            pitches = ev.pitch_list,
-            max_vel = ev.max_vel,
-            tie_after = continues,
-            is_onset = is_first_seg,
-            qn = ev.qn,
-            is_pm = ev.is_pm,
-            is_dead = ev.is_dead,
-            is_accent = ev.is_accent,
-          }
-          is_first_seg = false
+  local onset_events = {}
+  local cur_mi = 1
+  for bi = 1, #bounds - 1 do
+    local t0, t1 = bounds[bi], bounds[bi + 1]
+    if t1 > t0 then
+      while cur_mi < n_meas and t0 >= m_offsets[cur_mi] + m_ticks_list[cur_mi] do
+        cur_mi = cur_mi + 1
+      end
+      local ms_start = m_offsets[cur_mi]
+      local pitches_map = {}
+      local tie_pitches = {}
+      local any_onset = false
+      local max_vel = 0
+      local is_pm, is_dead, is_acc = false, false, false
+      local onset_qn = nil
+
+      for _, n in ipairs(snapped) do
+        if n.start_g <= t0 and n.end_g >= t1 then
+          pitches_map[n.pitch] = true
+          if n.end_g > t1 then
+            tie_pitches[n.pitch] = true
+          end
+          if n.start_g == t0 then
+            any_onset = true
+            onset_qn = onset_qn or n.qn
+            if n.vel > max_vel then max_vel = n.vel end
+            if n.is_pm then is_pm = true end
+            if n.is_dead then is_dead = true end
+            if n.is_accent then is_acc = true end
+          elseif n.vel > max_vel then
+            max_vel = n.vel
+          end
         end
-        cur = ms_end
-        if cur >= ev.end_u then break end
+      end
+
+      local plist = {}
+      for p in pairs(pitches_map) do plist[#plist + 1] = p end
+      if #plist > 0 then
+        table.sort(plist)
+        local sl = {
+          a = t0 - ms_start,
+          b = t1 - ms_start,
+          pitches = plist,
+          tie_pitches = tie_pitches,
+          max_vel = max_vel,
+          is_onset = any_onset,
+          qn = onset_qn or m_specs[cur_mi].spec.qn_start,
+          is_pm = is_pm,
+          is_dead = is_dead,
+          is_accent = is_acc,
+        }
+        meas_slices[cur_mi][#meas_slices[cur_mi] + 1] = sl
+        if any_onset then
+          onset_events[#onset_events + 1] = sl
+        end
       end
     end
   end
 
-  return meas_slices, events
-end
-
-local function format_pitched_chord(pitches, prefer_flats)
-  if #pitches == 1 then
-    return M.midi_to_ly_pitch(pitches[1], prefer_flats)
-  end
-  local parts = {}
-  for _, p in ipairs(pitches) do
-    parts[#parts + 1] = M.midi_to_ly_pitch(p, prefer_flats)
-  end
-  return "<" .. table.concat(parts, " ") .. ">"
+  return meas_slices, onset_events
 end
 
 local function compute_pm_marks(meas_slices)
@@ -1111,25 +1721,34 @@ local PM_LAYOUT_CTX = [[
 ]]
 
 local function emit_pitched_measures(m_specs, meas_slices, opts)
-  local prefer_flats = opts.prefer_flats
   local allow_dead = opts.allow_dead_notes
   local allow_accents = opts.allow_accents
   local emit_pm = opts.emit_palm_mute
+  local str_maps = opts.str_maps
+  local key_map = opts.key_map
+  local fallback_key = opts.key_ly and { id = opts.key_ly, ly = opts.key_ly, flats = opts.prefer_flats } or nil
   local pm_marks, has_pm_span = nil, false
   if emit_pm then
     pm_marks, has_pm_span = compute_pm_marks(meas_slices)
   end
-  local key_ly = opts.key_ly
-  local lines = {}
-  local cur_num, cur_denom, cur_tempo = nil, nil, nil
-  local key_emitted = false
-  local active_bars = 0
 
-  local function directives(ms)
+  local lines = {}
+  local cur_num, cur_denom, cur_tempo, cur_key_id = nil, nil, nil, nil
+  local active_bars = 0
+  local triplet_beats = meas_slices.triplet_beats or {}
+
+  local function key_for_bar(mi)
+    if key_map and key_map[mi] then return key_map[mi] end
+    if key_map and key_map[1] then return key_map[1] end
+    return fallback_key
+  end
+
+  local function directives(ms, mi)
     local dirs = {}
-    if not key_emitted and key_ly then
-      dirs[#dirs + 1] = "\\key " .. key_ly
-      key_emitted = true
+    local k_info = key_for_bar(mi)
+    if k_info and k_info.id ~= cur_key_id then
+      dirs[#dirs + 1] = "\\key " .. k_info.ly
+      cur_key_id = k_info.id
     end
     if ms.spec.num ~= cur_num or ms.spec.denom ~= cur_denom then
       if ms.beat_struct then
@@ -1155,45 +1774,91 @@ local function emit_pitched_measures(m_specs, meas_slices, opts)
   while i <= n_meas do
     local ms = m_specs[i]
     local slices = meas_slices[i]
+    local k_info = key_for_bar(i)
+    local bar_flats = k_info and k_info.flats or opts.prefer_flats
+
     if #slices == 0 and opts.compress_rests and opts.can_compress_bar and opts.can_compress_bar[i] then
       local run_num, run_denom = ms.spec.num, ms.spec.denom
       local run_tempo = ms.spec.tempo or 120
+      local run_key = k_info and k_info.id or ""
       local run_units = ms.m_units
       local run_len = 1
       while (i + run_len) <= n_meas do
         local nxt = m_specs[i + run_len]
+        local nxt_k = key_for_bar(i + run_len)
         if #meas_slices[i + run_len] > 0 or not opts.can_compress_bar[i + run_len] then break end
         if nxt.spec.num ~= run_num or nxt.spec.denom ~= run_denom then break end
+        if (nxt_k and nxt_k.id or "") ~= run_key then break end
         if math.abs((nxt.spec.tempo or 120) - run_tempo) >= 0.5 then break end
         run_len = run_len + 1
       end
-      local prefix = directives(ms)
+      local prefix = directives(ms, i)
       local mult = (run_len > 1) and ("*" .. tostring(run_len)) or ""
       lines[#lines + 1] = string.format("%sR32*%d%s |", prefix, run_units, mult)
       active_bars = active_bars + 1
       i = i + run_len
     else
-      local prefix = directives(ms)
+      local prefix = directives(ms, i)
       if #slices == 0 then
         lines[#lines + 1] = string.format("%sR32*%d |", prefix, ms.m_units)
       else
         local tokens = {}
-        local cursor = 0
-        for _, sl in ipairs(slices) do
-          if sl.a > cursor then
-            emit_rest_span(tokens, cursor, sl.a, ms.beats, ms.spec.num, ms.spec.denom)
+        local m_ticks = ms.m_units * 3
+        local beats_t = {}
+        for k, b in ipairs(ms.beats) do beats_t[k] = b * 3 end
+        local tb = triplet_beats[i] or {}
+        local has_any_trip = false
+        for _ in pairs(tb) do has_any_trip = true; break end
+
+        if not has_any_trip then
+          local cursor = 0
+          for _, sl in ipairs(slices) do
+            if sl.a > cursor then
+              emit_rest_span_ticks(tokens, cursor, sl.a, ms.beats, ms.spec.num, ms.spec.denom)
+            end
+            local is_dead = allow_dead and sl.is_onset and (sl.is_dead == true)
+            local is_acc = allow_accents and sl.is_onset and (
+              (sl.is_accent ~= nil and sl.is_accent) or (sl.is_accent == nil and sl.max_vel >= 116)
+            )
+            local pm_mark = (emit_pm and pm_marks) and pm_marks[sl] or nil
+            local smap = str_maps and str_maps[sl] or nil
+            emit_pitched_span_ticks(tokens, sl, sl.a, sl.b, beats_t, m_ticks, bar_flats, smap, is_acc, is_dead, pm_mark)
+            cursor = sl.b
           end
-          local body = format_pitched_chord(sl.pitches, prefer_flats)
-          local is_dead = allow_dead and sl.is_onset and (sl.is_dead == true)
-          local is_acc = allow_accents and sl.is_onset and (
-            (sl.is_accent ~= nil and sl.is_accent) or (sl.is_accent == nil and sl.max_vel >= 116)
-          )
-          local pm_mark = (emit_pm and pm_marks) and pm_marks[sl] or nil
-          emit_pitched_span(tokens, body, sl.a, sl.b, ms.beats, ms.m_units, sl.tie_after, is_acc, is_dead, pm_mark)
-          cursor = sl.b
-        end
-        if cursor < ms.m_units then
-          emit_rest_span(tokens, cursor, ms.m_units, ms.beats, ms.spec.num, ms.spec.denom)
+          if cursor < m_ticks then
+            emit_rest_span_ticks(tokens, cursor, m_ticks, ms.beats, ms.spec.num, ms.spec.denom)
+          end
+        else
+          local sl_idx = 1
+          for bi = 1, #beats_t - 1 do
+            local b0, b1 = beats_t[bi], beats_t[bi + 1]
+            local beat_sls = {}
+            while sl_idx <= #slices and slices[sl_idx].a < b1 do
+              beat_sls[#beat_sls + 1] = slices[sl_idx]
+              sl_idx = sl_idx + 1
+            end
+            if tb[bi] then
+              emit_triplet_beat_tokens(tokens, b0, b1, beat_sls, bar_flats, str_maps, pm_marks, allow_dead, allow_accents)
+            else
+              local cursor = b0
+              for _, sl in ipairs(beat_sls) do
+                if sl.a > cursor then
+                  emit_rest_span_ticks(tokens, cursor, sl.a, ms.beats, ms.spec.num, ms.spec.denom)
+                end
+                local is_dead = allow_dead and sl.is_onset and (sl.is_dead == true)
+                local is_acc = allow_accents and sl.is_onset and (
+                  (sl.is_accent ~= nil and sl.is_accent) or (sl.is_accent == nil and sl.max_vel >= 116)
+                )
+                local pm_mark = (emit_pm and pm_marks) and pm_marks[sl] or nil
+                local smap = str_maps and str_maps[sl] or nil
+                emit_pitched_span_ticks(tokens, sl, sl.a, sl.b, beats_t, m_ticks, bar_flats, smap, is_acc, is_dead, pm_mark)
+                cursor = sl.b
+              end
+              if cursor < b1 then
+                emit_rest_span_ticks(tokens, cursor, b1, ms.beats, ms.spec.num, ms.spec.denom)
+              end
+            end
+          end
         end
         lines[#lines + 1] = prefix .. table.concat(tokens, " ") .. " |"
       end
@@ -1735,7 +2400,8 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
     end
   end
 
-  local key_info = M.detect_key(all_notes, opts.key_sig)
+  local key_map = opts.key_map or M.detect_key_map(measures, all_notes, opts.key_sig)
+  local key_info = key_map[1] or M.detect_key(all_notes, opts.key_sig)
   local prefer_flats = key_info.flats
 
   local tuning_spec = is_bass
@@ -1752,17 +2418,28 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
   local part_data = {}
   for p_idx, p in ipairs(parts) do
     local pnotes = cleaned_by_part[p_idx]
-    local staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+    local staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, {
+      measures = measures,
+      detect_triplets = opts.detect_triplets,
+    })
     local tab_slices = (capo > 0)
-      and quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, min_pitch = min_tab_pitch })
+      and quantize_pitched_stream(m_specs, pnotes, grid_div, {
+        measures = measures,
+        min_pitch = min_tab_pitch,
+        detect_triplets = opts.detect_triplets,
+      })
       or staff_slices
     for i = 1, #m_specs do
       if #staff_slices[i] > 0 then can_compress[i] = false end
     end
+    local tab_str_maps = (opts.smart_tab_fingering ~= false)
+      and M.optimize_tab_fingerings(tab_slices, tuning_spec.pitches, capo)
+      or nil
     part_data[p_idx] = {
       part = p,
       staff_slices = staff_slices,
       tab_slices = tab_slices,
+      tab_str_maps = tab_str_maps,
     }
   end
 
@@ -1807,6 +2484,7 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
       allow_dead_notes = true,
       allow_accents = true,
       emit_palm_mute = (view ~= "tab_only"),
+      key_map = key_map,
       key_ly = key_info.ly,
       emit_tempo = emit_tempo,
       compress_rests = compress_rests,
@@ -1820,6 +2498,8 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
       allow_dead_notes = true,
       allow_accents = true,
       emit_palm_mute = (view == "tab_only"),
+      str_maps = pd.tab_str_maps,
+      key_map = key_map,
       key_ly = key_info.ly,
       emit_tempo = (view == "tab_only" and emit_tempo),
       compress_rests = compress_rests,
@@ -1919,19 +2599,30 @@ local function build_keyboards_lilypond(measures, parts, opts)
   local m_specs = build_measure_specs(measures)
 
   local all_notes = {}
-  for _, p in ipairs(parts) do
-    for _, n in ipairs(p.notes or {}) do
+  local filtered_parts = {}
+  for idx_p, p in ipairs(parts) do
+    local fnotes = M.filter_non_fretted_notes(p.notes or {}, opts)
+    filtered_parts[idx_p] = {
+      id = p.id,
+      name = p.name,
+      notes = fnotes,
+      lyrics = p.lyrics,
+      fx_names = p.fx_names,
+      staff_mode = p.staff_mode,
+    }
+    for _, n in ipairs(fnotes) do
       all_notes[#all_notes + 1] = n
     end
   end
 
-  local key_info = M.detect_key(all_notes, opts.key_sig)
+  local key_map = opts.key_map or M.detect_key_map(measures, all_notes, opts.key_sig)
+  local key_info = key_map[1] or M.detect_key(all_notes, opts.key_sig)
   local prefer_flats = key_info.flats
 
-  local effective_parts = parts
-  if kb_layout == "merge_grand" and #parts > 1 then
+  local effective_parts = filtered_parts
+  if kb_layout == "merge_grand" and #filtered_parts > 1 then
     local names = {}
-    for _, p in ipairs(parts) do names[#names + 1] = p.name or "Keys" end
+    for _, p in ipairs(filtered_parts) do names[#names + 1] = p.name or "Keys" end
     effective_parts = {
       {
         id = "merged_kb",
@@ -1969,15 +2660,15 @@ local function build_keyboards_lilypond(measures, parts, opts)
     }
 
     if is_grand then
-      entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures })
-      entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures })
+      entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
+      entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
       for i = 1, #m_specs do
         if #entry.rh_slices[i] > 0 or #entry.lh_slices[i] > 0 then
           can_compress[i] = false
         end
       end
     else
-      entry.single_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+      entry.single_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
       for i = 1, #m_specs do
         if #entry.single_slices[i] > 0 then
           can_compress[i] = false
@@ -2022,6 +2713,7 @@ local function build_keyboards_lilypond(measures, parts, opts)
       local rh_ly, ab = emit_pitched_measures(m_specs, entry.rh_slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
@@ -2031,6 +2723,7 @@ local function build_keyboards_lilypond(measures, parts, opts)
       local lh_ly = select(1, emit_pitched_measures(m_specs, entry.lh_slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = false,
         compress_rests = compress_rests,
@@ -2052,6 +2745,7 @@ local function build_keyboards_lilypond(measures, parts, opts)
       local s_ly, ab = emit_pitched_measures(m_specs, entry.single_slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
@@ -2112,21 +2806,34 @@ local function build_vocals_lilypond(measures, parts, opts)
   local m_specs = build_measure_specs(measures)
 
   local all_notes = {}
-  for _, p in ipairs(parts) do
-    for _, n in ipairs(p.notes or {}) do
+  local filtered_v_parts = {}
+  for idx_p, p in ipairs(parts) do
+    local fnotes = M.filter_non_fretted_notes(p.notes or {}, opts)
+    filtered_v_parts[idx_p] = {
+      id = p.id,
+      name = p.name,
+      notes = fnotes,
+      lyrics = p.lyrics,
+      fx_names = p.fx_names,
+    }
+    for _, n in ipairs(fnotes) do
       all_notes[#all_notes + 1] = n
     end
   end
 
-  local key_info = M.detect_key(all_notes, opts.key_sig)
+  local key_map = opts.key_map or M.detect_key_map(measures, all_notes, opts.key_sig)
+  local key_info = key_map[1] or M.detect_key(all_notes, opts.key_sig)
   local prefer_flats = key_info.flats
 
   local can_compress = {}
   for i = 1, #m_specs do can_compress[i] = true end
 
   local part_data = {}
-  for p_idx, p in ipairs(parts) do
-    local slices, events = quantize_pitched_stream(m_specs, p.notes or {}, grid_div, { measures = measures })
+  for p_idx, p in ipairs(filtered_v_parts) do
+    local slices, events = quantize_pitched_stream(m_specs, p.notes or {}, grid_div, {
+      measures = measures,
+      detect_triplets = opts.detect_triplets,
+    })
     for i = 1, #m_specs do
       if #slices[i] > 0 then can_compress[i] = false end
     end
@@ -2165,6 +2872,7 @@ local function build_vocals_lilypond(measures, parts, opts)
     local v_ly, ab = emit_pitched_measures(m_specs, pd.slices, {
       prefer_flats = prefer_flats,
       allow_accents = true,
+      key_map = key_map,
       key_ly = key_info.ly,
       emit_tempo = (p_idx == 1),
       compress_rests = compress_rests,
@@ -2412,11 +3120,14 @@ local function build_custom_multi_lilypond(measures, parts, opts)
         local art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, false)
         local cleaned = M.preprocess_fretted_notes(pnotes, art_cfg)
         for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
-        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures })
+        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
         local min_p = gtr_tuning.pitches[1] + capo
         entry.tab_slices = (capo > 0)
-          and quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, min_pitch = min_p })
+          and quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, min_pitch = min_p, detect_triplets = opts.detect_triplets })
           or entry.staff_slices
+        entry.tab_str_maps = (opts.smart_tab_fingering ~= false)
+          and M.optimize_tab_fingerings(entry.tab_slices, gtr_tuning.pitches, capo)
+          or nil
         for i = 1, #m_specs do
           if #entry.staff_slices[i] > 0 then can_compress[i] = false end
         end
@@ -2424,29 +3135,34 @@ local function build_custom_multi_lilypond(measures, parts, opts)
         local art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, true)
         local cleaned = M.preprocess_fretted_notes(pnotes, art_cfg)
         for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
-        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures })
+        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
         entry.tab_slices = entry.staff_slices
+        entry.tab_str_maps = (opts.smart_tab_fingering ~= false)
+          and M.optimize_tab_fingerings(entry.tab_slices, bass_tuning.pitches, 0)
+          or nil
         for i = 1, #m_specs do
           if #entry.staff_slices[i] > 0 then can_compress[i] = false end
         end
       elseif role == "piano" or role == "keyboards" then
-        for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
+        local cleaned = M.filter_non_fretted_notes(pnotes, opts)
+        for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
         local rh_notes, lh_notes = {}, {}
-        for _, n in ipairs(pnotes) do
+        for _, n in ipairs(cleaned) do
           if (n.pitch or 60) >= split_pitch then
             rh_notes[#rh_notes + 1] = n
           else
             lh_notes[#lh_notes + 1] = n
           end
         end
-        entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures })
-        entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures })
+        entry.rh_slices = quantize_pitched_stream(m_specs, rh_notes, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
+        entry.lh_slices = quantize_pitched_stream(m_specs, lh_notes, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
         for i = 1, #m_specs do
           if #entry.rh_slices[i] > 0 or #entry.lh_slices[i] > 0 then can_compress[i] = false end
         end
       else
-        for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
-        local slices, events = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        local cleaned = M.filter_non_fretted_notes(pnotes, opts)
+        for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
+        local slices, events = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, detect_triplets = opts.detect_triplets })
         entry.slices = slices
         entry.events = events
         for i = 1, #m_specs do
@@ -2458,7 +3174,8 @@ local function build_custom_multi_lilypond(measures, parts, opts)
     prepared[p_idx] = entry
   end
 
-  local key_info = M.detect_key(pitched_notes, opts.key_sig)
+  local key_map = opts.key_map or M.detect_key_map(measures, pitched_notes, opts.key_sig)
+  local key_info = key_map[1] or M.detect_key(pitched_notes, opts.key_sig)
   local prefer_flats = key_info.flats
   local staff_blocks = {}
   local staff_count = 0
@@ -2536,6 +3253,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
         allow_dead_notes = true,
         allow_accents = true,
         emit_palm_mute = (vw ~= "tab_only"),
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
@@ -2548,6 +3266,8 @@ local function build_custom_multi_lilypond(measures, parts, opts)
         allow_dead_notes = true,
         allow_accents = true,
         emit_palm_mute = (vw == "tab_only"),
+        str_maps = entry.tab_str_maps,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = (vw == "tab_only" and emit_tempo),
         compress_rests = compress_rests,
@@ -2588,6 +3308,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
       local rh_ly, ab = emit_pitched_measures(m_specs, entry.rh_slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
@@ -2597,6 +3318,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
       local lh_ly = select(1, emit_pitched_measures(m_specs, entry.lh_slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = false,
         compress_rests = compress_rests,
@@ -2618,6 +3340,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
       local v_ly, ab = emit_pitched_measures(m_specs, entry.slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
@@ -2645,6 +3368,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
       local s_ly, ab = emit_pitched_measures(m_specs, entry.slices, {
         prefer_flats = prefer_flats,
         allow_accents = true,
+        key_map = key_map,
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
