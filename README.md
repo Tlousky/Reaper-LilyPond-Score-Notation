@@ -29,7 +29,8 @@ Forked from [Reaper-LilyPond-Drum-Notation](https://github.com/Tlousky/Reaper-Li
 ## Features
 
 - **Instrument preset selector first in the toolbar.** Switch between `Drums`, `Guitar`, `Bass`, `Keyboards`, and `Vocals` before track selection, the `Custom Multi` toggle, scope, and instrument-specific controls.
-- **Guitar Pro style single and multi-track guitar scores.** Combine octave treble clef (`treble_8`) and rhythmic tablature (`\tabFullNotation`), stack multiple guitar tracks (for example Rhythm Guitar and Lead Guitar) in one score and export, and include automatic chord symbols (`ChordNames`), predefined fretboard diagrams (`FretBoards`), alternate tunings (Standard, Drop D, Eb Standard, Drop C, DADGAD, 7-String), Capo I to VII, dead notes, and velocity accents.
+- **Guitar Pro style single and multi-track guitar scores.** Combine octave treble clef (`treble_8`) and rhythmic tablature (`\tabFullNotation`), stack multiple guitar tracks (for example Rhythm Guitar and Lead Guitar) in one score and export, and include automatic chord symbols (`ChordNames`), predefined fretboard diagrams (`FretBoards`), alternate tunings (Standard, Drop D, Eb Standard, Drop C, DADGAD, 7-String), Capo I to VII, palm mute spanners (`P.M.-------`), optional dead notes, and velocity accents.
+- **Ample Metal VST articulation & keyswitch filtering.** Auto-detects **Ample Metal Eclipse (AME)**, **Ample Metal Hellrazer (AMH)**, and **Ample Metal Ray5 (AMR)** from track FX (or configure manually in **Settings...**), mapping low velocities (`1-63`) and `D0` keyswitch passages to `P.M.-------` palm mute notation while ignoring non-playable keyswitch and FX trigger notes.
 - **Custom multi-track mixed-instrument scores.** Enable the **Custom Multi** toggle in the toolbar on any preset to pick arbitrary MIDI tracks and assign each track its own instrument role (`Preset`, `Guitar`, `Bass`, `Piano`, `Treble`, `Bass Clef`, `Vocals`, or `Drums`) inside one synchronized score and export.
 - **4-, 5-, and 6-string bass notation.** Combine `bass_8` clef with matching 4-, 5-, or 6-string tablature (Standard, Drop D, Eb Standard, 5-String BEADG, Drop A, 6-String BEADGC) plus optional chord symbols.
 - **Multi-track and multi-part keyboards.** Select multiple MIDI tracks in one score and export them together as a labeled `StaffGroup` (`PianoStaff` grand staves and single-clef synth or bass parts with per-track staff mode overrides) or merge selected tracks into one unified grand staff with configurable split point (`F3`, `G3`, `C4`, `E4`).
@@ -152,6 +153,7 @@ Keep `score_notation_core.lua` in the same folder as `LilyPond_Score_Notation.lu
 - **Zoom:** `-`, `100%`, `+`, or `Ctrl + Scroll` (`Cmd + Scroll` on macOS).
 - **Follow:** Smoothly scrolls the active system or playhead into view during playback.
 - **Dim:** Darkens the score background and paper tint for low-light sessions.
+- **Settings...:** Opens the configuration popup for Guitar/Bass VST articulation profiles (`Auto (Detect VST)`, `Ample Metal Guitar (AME / AMH)`, `Ample Metal Ray5 / Bass`, `Standard MIDI`, `Custom`), low-velocity articulation (`Palm Mute (P.M.)`, `Dead Note (X)`, or `None`), velocity thresholds, keyswitch/FX note filtering (`<= B0` for guitars, `<= G#0` for 5-string bass, `>= C7` high FX), `C0`/`D0` palm mute keyswitch tracking, quantization grid (`16th` / `32nd`), and empty-measure compression.
 - **Export format + Save...:** Choose `PDF (.pdf)`, `PDF + .ly`, `LilyPond (.ly)`, or `PNG (.png)` and click **Save...** to pick a destination file.
 
 ## Workflows
