@@ -890,4 +890,143 @@ do
   print(string.format("[PASS] Ample Metal Ray5 (B0 preserved, C0 KS filtered, P.M. spanner) PNG: %.2fs, zero warnings", dt_amr))
 end
 
+print("\n=== 10. GitHub Issues #1-#4 & Viterbi Ergonomic Tab Verification ===")
+do
+  -- Issue #1: Modulating key detection (C major progression bars 1-4 -> A major progression bars 5-8)
+  local ms8 = make_measures(8, 4, 4, 120)
+  local mod_notes = {}
+  local c_prog = { { 48, 55, 60, 64 }, { 53, 60, 65, 69 }, { 55, 59, 62, 67 }, { 48, 52, 55, 60 } }
+  for bar = 0, 3 do
+    for _, p in ipairs(c_prog[bar + 1]) do
+      mod_notes[#mod_notes + 1] = { qn = bar * 4, end_qn = bar * 4 + 4.0, pitch = p, vel = 95 }
+    end
+  end
+  local a_prog = { { 45, 52, 57, 61 }, { 50, 57, 62, 66 }, { 52, 56, 59, 64 }, { 45, 49, 52, 57 } }
+  for bar = 4, 7 do
+    for _, p in ipairs(a_prog[bar - 3]) do
+      mod_notes[#mod_notes + 1] = { qn = bar * 4, end_qn = bar * 4 + 4.0, pitch = p, vel = 95 }
+    end
+  end
+  local km = core.detect_key_map(ms8, mod_notes, "auto")
+  assert(km[1].id == "C", "Expected bar 1 in C major, got " .. tostring(km[1].id))
+  assert(km[7].id == "A", "Expected bar 7 in A major, got " .. tostring(km[7].id))
+  local ly_mod, geom_mod = core.build_lilypond(ms8, { { id = "m1", name = "Piano", notes = mod_notes } }, {
+    instrument = "keyboards",
+    key_sig = "auto",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_mod:find("\\key c \\major", 1, true), "Expected initial \\key c \\major")
+  assert(ly_mod:find("\\key a \\major", 1, true), "Expected modulated \\key a \\major")
+  local _, log_mod, dt_mod = compile_ly("test_issue1_modulation", ly_mod, "-dbackend=cairo --png -dresolution=" .. geom_mod.dpi, ".png")
+  assert(count_warnings(log_mod) == 0, "Issue #1 modulation warnings:\n" .. log_mod)
+  print(string.format("[PASS] Issue #1: Windowed Viterbi key modulation (C -> A maj) PNG: %.2fs, zero warnings", dt_mod))
+
+  -- Issue #2: Per-beat triplet detection vs straight 16ths
+  local ms2 = make_measures(2, 4, 4, 110)
+  local trip_notes = {
+    -- Beat 1: triplet 8ths
+    { qn = 0.0,       end_qn = 0.33,      pitch = 60, vel = 95 },
+    { qn = 1.0 / 3.0, end_qn = 0.66,      pitch = 62, vel = 95 },
+    { qn = 2.0 / 3.0, end_qn = 0.99,      pitch = 64, vel = 95 },
+    -- Beat 2: straight 16ths
+    { qn = 1.00,      end_qn = 1.25,      pitch = 65, vel = 95 },
+    { qn = 1.25,      end_qn = 1.50,      pitch = 67, vel = 95 },
+    { qn = 1.50,      end_qn = 1.75,      pitch = 65, vel = 95 },
+    { qn = 1.75,      end_qn = 2.00,      pitch = 64, vel = 95 },
+    -- Beat 3: triplet 8ths
+    { qn = 2.0,       end_qn = 2.33,      pitch = 62, vel = 95 },
+    { qn = 2 + 1/3,   end_qn = 2.66,      pitch = 64, vel = 95 },
+    { qn = 2 + 2/3,   end_qn = 2.99,      pitch = 67, vel = 95 },
+    -- Beat 4: quarter note
+    { qn = 3.0,       end_qn = 4.0,       pitch = 72, vel = 100 },
+  }
+  local ly_trip, geom_trip = core.build_lilypond(ms2, { { id = "t1", name = "Lead", notes = trip_notes } }, {
+    instrument = "vocals",
+    detect_triplets = true,
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_trip:find("\\tuplet 3/2 {", 1, true), "Issue #2: Expected \\tuplet 3/2 for triplet beats")
+  assert(ly_trip:find("f'16 g'16 f'16 e'16", 1, true), "Issue #2: Beat 2 must remain straight 16ths")
+  local png_t, log_t, dt_t = compile_ly("test_issue2_triplets", ly_trip, "-dbackend=cairo --png -dresolution=" .. geom_trip.dpi, ".png")
+  local wt, ht = read_png_size(png_t)
+  assert(count_warnings(log_t) == 0, "Issue #2 triplets warnings:\n" .. log_t)
+  local sm_t = core.parse_sync_log(log_t, geom_trip)
+  local err_t = verify_sync_roundtrip(sm_t, ms2, wt, ht, "Issue #2 Triplets")
+  print(string.format("[PASS] Issue #2: Per-beat triplet detection (\\tuplet 3/2 + straight 16ths) PNG: %.2fs, zero warnings, sync_err=%.5f", dt_t, err_t))
+
+  -- Issue #3: Non-fretted keyswitch filter (C0=12 ignored, A0=21 preserved)
+  local ks_kb_notes = {
+    { qn = 0.0, end_qn = 0.25, pitch = 12, vel = 100 }, -- C0 orchestral keyswitch (must be dropped)
+    { qn = 0.0, end_qn = 2.0,  pitch = 21, vel = 90 },  -- A0 lowest 88-key piano note (must be kept)
+    { qn = 0.0, end_qn = 2.0,  pitch = 67, vel = 95 },  -- G4 violin/piano note (must be kept)
+  }
+  local ly_ks, geom_ks = core.build_lilypond(ms2, { { id = "v1", name = "Violin", notes = ks_kb_notes } }, {
+    instrument = "keyboards",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(not ly_ks:find("c,,,"), "Issue #3: Keyswitch C0 (12) must be filtered out on keyboard/orchestral parts")
+  assert(ly_ks:find("a,,,"), "Issue #3: Playable piano A0 (21) must be preserved")
+  local _, log_ks, dt_ks = compile_ly("test_issue3_kb_keyswitches", ly_ks, "-dbackend=cairo --png -dresolution=" .. geom_ks.dpi, ".png")
+  assert(count_warnings(log_ks) == 0, "Issue #3 warnings:\n" .. log_ks)
+  print(string.format("[PASS] Issue #3: Non-fretted keyswitch filter (C0 dropped, A0 kept) PNG: %.2fs, zero warnings", dt_ks))
+
+  -- Issue #4: Sustained note held across shorter moving notes on the same staff
+  local sus_notes = {
+    { qn = 0.0,  end_qn = 1.0,  pitch = 72, vel = 100 }, -- C5 quarter note held across 4 sixteenths
+    { qn = 0.0,  end_qn = 0.25, pitch = 64, vel = 88 },
+    { qn = 0.25, end_qn = 0.50, pitch = 65, vel = 88 },
+    { qn = 0.50, end_qn = 0.75, pitch = 67, vel = 88 },
+    { qn = 0.75, end_qn = 1.00, pitch = 69, vel = 88 },
+    { qn = 1.0,  end_qn = 2.0,  pitch = 74, vel = 100 },
+  }
+  local ly_sus, geom_sus = core.build_lilypond(ms2, { { id = "s1", name = "Piano", notes = sus_notes } }, {
+    instrument = "keyboards",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_sus:find("<e' c''~>16 <f' c''~>16 <g' c''~>16 <a' c''>16", 1, true),
+    "Issue #4: Expected sustained C5 tied across all four 16ths, got:\n" .. ly_sus)
+  local _, log_sus, dt_sus = compile_ly("test_issue4_sustained_ties", ly_sus, "-dbackend=cairo --png -dresolution=" .. geom_sus.dpi, ".png")
+  assert(count_warnings(log_sus) == 0, "Issue #4 sustained ties warnings:\n" .. log_sus)
+  print(string.format("[PASS] Issue #4: Sustained note tied across moving 16ths PNG: %.2fs, zero warnings", dt_sus))
+
+  -- Natural Ergonomic Guitar Tab Fingering (Viterbi Optimizer)
+  local box_notes = {
+    -- High-position E minor pentatonic box around frets 12-15
+    { qn = 0.0, end_qn = 0.5, pitch = 64, vel = 100 }, -- E4 (fret 14 on D string \4, or fret 12 on E1 \1)
+    { qn = 0.5, end_qn = 1.0, pitch = 67, vel = 100 }, -- G4 (fret 12 on G string \3)
+    { qn = 1.0, end_qn = 1.5, pitch = 69, vel = 100 }, -- A4 (fret 14 on G string \3)
+    { qn = 1.5, end_qn = 2.0, pitch = 71, vel = 100 }, -- B4 (fret 12 on B string \2)
+    { qn = 2.0, end_qn = 2.5, pitch = 74, vel = 100 }, -- D5 (fret 15 on B string \2)
+    { qn = 2.5, end_qn = 3.0, pitch = 76, vel = 100 }, -- E5 (fret 12 on e string \1)
+    { qn = 3.0, end_qn = 3.5, pitch = 79, vel = 100 }, -- G5 (fret 15 on e string \1)
+    { qn = 3.5, end_qn = 4.0, pitch = 76, vel = 100 }, -- E5 (fret 12 on e string \1)
+    -- Bar 2: Power chords A5 (5-7-7) and C5 (8-10-10)
+    { qn = 4.0, end_qn = 6.0, pitch = 45, vel = 110 },
+    { qn = 4.0, end_qn = 6.0, pitch = 52, vel = 110 },
+    { qn = 4.0, end_qn = 6.0, pitch = 57, vel = 110 },
+    { qn = 6.0, end_qn = 8.0, pitch = 48, vel = 110 },
+    { qn = 6.0, end_qn = 8.0, pitch = 55, vel = 110 },
+    { qn = 6.0, end_qn = 8.0, pitch = 60, vel = 110 },
+  }
+  local ly_erg, geom_erg = core.build_lilypond(ms2, { { id = "eg1", name = "Lead Guitar", notes = box_notes } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    smart_tab_fingering = true,
+    chords_mode = "names",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_erg:find("\\5", 1, true) and ly_erg:find("\\4", 1, true) and ly_erg:find("\\3", 1, true)
+    and ly_erg:find("\\2", 1, true) and ly_erg:find("\\1", 1, true),
+    "Expected explicit Viterbi string assignments in TabStaff")
+  local png_erg, log_erg, dt_erg = compile_ly("test_viterbi_ergonomic_tab", ly_erg, "-dbackend=cairo --png -dresolution=" .. geom_erg.dpi, ".png")
+  assert(count_warnings(log_erg) == 0, "Viterbi tab warnings:\n" .. log_erg)
+  print(string.format("[PASS] Viterbi Ergonomic Tab (12th-fret box + power chords) PNG: %.2fs, zero warnings", dt_erg))
+end
+
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
