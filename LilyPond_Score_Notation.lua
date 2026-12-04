@@ -320,7 +320,11 @@ local state = {
   fx_min_pitch = tonumber(load_pref("fx_min_pitch", "96")) or 96,
   parse_ks_pm = reaper.GetExtState(EXT_SECTION, "parse_ks_pm") ~= "0",
   grid_div = load_pref("grid_div", "16"),
+  detect_triplets = reaper.GetExtState(EXT_SECTION, "detect_triplets") ~= "0",
+  smart_tab_fingering = reaper.GetExtState(EXT_SECTION, "smart_tab_fingering") ~= "0",
   compress_rests = reaper.GetExtState(EXT_SECTION, "compress_rests") ~= "0",
+  cached_key_hash = nil,
+  cached_key_map = nil,
   layout_mode = load_pref("layout_mode", "wrapped"),
   export_format = EXPORT_BY_ID[saved_export_fmt] and saved_export_fmt or "pdf",
   dim_sheet = reaper.GetExtState(EXT_SECTION, "dim_sheet") == "1",
@@ -611,6 +615,8 @@ local function compute_state_hash(tracks)
     tostring(state.fx_min_pitch),
     state.parse_ks_pm and "1" or "0",
     state.grid_div,
+    state.detect_triplets and "1" or "0",
+    state.smart_tab_fingering and "1" or "0",
     state.compress_rests and "1" or "0",
     state.layout_mode,
     build_tempo_signature_hash(),
@@ -823,6 +829,8 @@ local function build_core_opts(extra)
     fx_min_pitch = state.fx_min_pitch,
     parse_ks_pm = state.parse_ks_pm,
     grid_div = tonumber(state.grid_div) or 16,
+    detect_triplets = state.detect_triplets,
+    smart_tab_fingering = state.smart_tab_fingering,
     compress_rests = state.compress_rests,
   }
   if extra then
@@ -910,10 +918,81 @@ local function cleanup_job_temp(job, keep_outputs)
   end
 end
 
+local function compute_project_key_map(measures)
+  if state.key_sig ~= "auto" or not measures or #measures == 0 then return nil end
+  local n_tr = reaper.CountTracks(0)
+  local pitched_tracks = {}
+  local hash_parts = {
+    tostring(#measures),
+    tostring(measures[1].index or 1),
+    build_tempo_signature_hash(),
+  }
+
+  for i = 0, n_tr - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local muted = reaper.GetMediaTrackInfo_Value and reaper.GetMediaTrackInfo_Value(tr, "B_MUTE") or 0
+    if muted == 0 and track_has_midi_items(tr) and score_track_for_instrument(tr, "drums") < 20 then
+      pitched_tracks[#pitched_tracks + 1] = tr
+      local ok, _, th = pcall(reaper.MIDI_GetTrackHash, tr, true)
+      hash_parts[#hash_parts + 1] = get_track_guid(tr) .. ":" .. (ok and tostring(th) or "")
+    end
+  end
+
+  if #pitched_tracks == 0 then return nil end
+  local key_hash = table.concat(hash_parts, "|")
+  if state.cached_key_hash == key_hash and state.cached_key_map then
+    return state.cached_key_map
+  end
+
+  local qn_min = measures[1].qn_start
+  local qn_max = measures[#measures].qn_end
+  local all_notes = {}
+
+  for _, tr in ipairs(pitched_tracks) do
+    local n_it = reaper.CountTrackMediaItems(tr)
+    for ii = 0, n_it - 1 do
+      local it = reaper.GetTrackMediaItem(tr, ii)
+      if it and item_is_audible(tr, it) then
+        local take = reaper.GetActiveTake(it)
+        if take and reaper.TakeIsMIDI(take) then
+          local pos_sec = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+          local len_sec = reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
+          local item_start_qn = reaper.TimeMap2_timeToQN(0, pos_sec)
+          local item_end_qn = reaper.TimeMap2_timeToQN(0, pos_sec + len_sec)
+          if item_end_qn > qn_min and item_start_qn < qn_max then
+            local _, note_cnt = reaper.MIDI_CountEvts(take)
+            for ni = 0, (note_cnt or 0) - 1 do
+              local ok, _, nmute, s_ppq, e_ppq, _, pitch, vel = reaper.MIDI_GetNote(take, ni)
+              if ok and not nmute and vel and vel > 0 and pitch > 20 and pitch < 109 then
+                local qn = reaper.MIDI_GetProjQNFromPPQPos(take, s_ppq)
+                if qn >= qn_min - 1e-4 and qn < qn_max + 1e-4 then
+                  local eqn = reaper.MIDI_GetProjQNFromPPQPos(take, e_ppq)
+                  all_notes[#all_notes + 1] = {
+                    qn = qn,
+                    end_qn = math.max(qn + 0.0625, math.min(eqn, item_end_qn)),
+                    pitch = pitch,
+                  }
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local km = core.detect_key_map(measures, all_notes, "auto")
+  state.cached_key_hash = key_hash
+  state.cached_key_map = km
+  return km
+end
+
 local function trigger_ui_compile(tracks)
   local measures, parts, total_notes = collect_project_data(tracks)
+  local proj_key_map = compute_project_key_map(measures)
   local ly_code, geom = core.build_lilypond(measures, parts, build_core_opts({
     dpi = 170,
+    key_map = proj_key_map,
   }))
   local flags = string.format("-dbackend=cairo --png -dresolution=%d", geom.dpi)
   local job = spawn_lilypond_job(ly_code, flags, "score", {
@@ -1007,6 +1086,7 @@ local function trigger_export()
   if not out_prefix then return end
 
   local measures, parts = collect_project_data(tracks)
+  local proj_key_map = compute_project_key_map(measures)
   local part_names = {}
   for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name end
 
@@ -1017,6 +1097,7 @@ local function trigger_export()
     dpi = 220,
     title = proj_name,
     subtitle = table.concat(part_names, ", "),
+    key_map = proj_key_map,
   }))
 
   local target_path = out_prefix .. spec.ext
@@ -1404,6 +1485,20 @@ local function draw_settings_popup()
     save_pref("grid_div", v)
     state.force_rebuild = true
   end)
+
+  local chg_dt, new_dt = ImGui.Checkbox(ctx, "Detect triplets (\\tuplet 3/2 per beat)", state.detect_triplets)
+  if chg_dt then
+    state.detect_triplets = new_dt
+    save_pref("detect_triplets", new_dt and "1" or "0")
+    state.force_rebuild = true
+  end
+
+  local chg_st, new_st = ImGui.Checkbox(ctx, "Smart ergonomic tab fingering (Viterbi optimizer)", state.smart_tab_fingering)
+  if chg_st then
+    state.smart_tab_fingering = new_st
+    save_pref("smart_tab_fingering", new_st and "1" or "0")
+    state.force_rebuild = true
+  end
 
   local chg_cr, new_cr = ImGui.Checkbox(ctx, "Compress empty measures (multi-bar rests)", state.compress_rests)
   if chg_cr then
