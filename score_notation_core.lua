@@ -19,6 +19,25 @@ M.PART_ROLES = {
   { id = "drums",     label = "Drums" },
 }
 
+M.ARTICULATION_PROFILES = {
+  { id = "auto",               label = "Auto (Detect VST)" },
+  { id = "ample_metal_guitar", label = "Ample Metal Guitar (AME / AMH)" },
+  { id = "ample_bass",         label = "Ample Metal Ray5 / Bass" },
+  { id = "standard",           label = "Standard MIDI" },
+  { id = "custom",             label = "Custom" },
+}
+
+M.LOW_VEL_MODES = {
+  { id = "palm_mute", label = "Palm Mute (P.M.)" },
+  { id = "dead_note", label = "Dead Note (X)" },
+  { id = "off",       label = "None (Normal Notes)" },
+}
+
+M.GRID_OPTIONS = {
+  { id = "16", label = "16th Notes" },
+  { id = "32", label = "32nd Notes" },
+}
+
 M.GUITAR_VIEWS = {
   { id = "staff_tab",  label = "Staff + Tab" },
   { id = "tab_only",   label = "Tab Only" },
@@ -729,7 +748,145 @@ local function emit_style_alist(style_key)
   return table.concat(lines, "\n")
 end
 
-local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, accent_first, dead_note)
+local NOTE_LABELS = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }
+
+function M.midi_to_note_label(midi)
+  local p = math.max(0, math.min(127, math.floor((midi or 0) + 0.5)))
+  local oct = math.floor(p / 12) - 1
+  return string.format("%s%d (%d)", NOTE_LABELS[(p % 12) + 1], oct, p)
+end
+
+function M.detect_articulation_profile(fx_names, is_bass)
+  if fx_names then
+    for _, fx in ipairs(fx_names) do
+      local s = fx:lower()
+      if s:find("ample metal ray", 1, true) or s:find("ample bass", 1, true)
+        or s:find("amr", 1, true) or s:find("abp", 1, true) or s:find("abj", 1, true) then
+        return "ample_bass"
+      end
+      if s:find("ample metal", 1, true) or s:find("ample guitar", 1, true)
+        or s:find("eclipse", 1, true) or s:find("hellrazer", 1, true) or s:find("hellrazr", 1, true)
+        or s:find("ame", 1, true) or s:find("amh", 1, true) then
+        return is_bass and "ample_bass" or "ample_metal_guitar"
+      end
+    end
+  end
+  return "standard"
+end
+
+function M.resolve_articulation_config(opts, fx_names, is_bass)
+  opts = opts or {}
+  local prof = opts.art_profile or "auto"
+  if prof == "auto" then
+    prof = M.detect_articulation_profile(fx_names, is_bass)
+  end
+
+  if prof == "ample_metal_guitar" then
+    return {
+      profile_id = "ample_metal_guitar",
+      low_vel_mode = "palm_mute",
+      pm_vel_max = 63,
+      dead_vel_max = 0,
+      accent_vel_min = 120,
+      filter_keyswitches = true,
+      ks_max_pitch = 23,
+      fx_min_pitch = 96,
+      parse_ks_pm = true,
+    }
+  elseif prof == "ample_bass" then
+    return {
+      profile_id = "ample_bass",
+      low_vel_mode = "palm_mute",
+      pm_vel_max = 63,
+      dead_vel_max = 0,
+      accent_vel_min = 120,
+      filter_keyswitches = true,
+      ks_max_pitch = 20,
+      fx_min_pitch = 88,
+      parse_ks_pm = true,
+    }
+  elseif prof == "custom" then
+    return {
+      profile_id = "custom",
+      low_vel_mode = opts.low_vel_mode or "palm_mute",
+      pm_vel_max = tonumber(opts.pm_vel_max) or 63,
+      dead_vel_max = tonumber(opts.dead_vel_max) or 0,
+      accent_vel_min = tonumber(opts.accent_vel_min) or 116,
+      filter_keyswitches = (opts.filter_keyswitches ~= false),
+      ks_max_pitch = tonumber(opts.ks_max_pitch) or (is_bass and 20 or 23),
+      fx_min_pitch = tonumber(opts.fx_min_pitch) or 96,
+      parse_ks_pm = (opts.parse_ks_pm ~= false),
+    }
+  end
+
+  return {
+    profile_id = "standard",
+    low_vel_mode = "off",
+    pm_vel_max = 63,
+    dead_vel_max = 0,
+    accent_vel_min = 116,
+    filter_keyswitches = false,
+    ks_max_pitch = 23,
+    fx_min_pitch = 96,
+    parse_ks_pm = false,
+  }
+end
+
+function M.preprocess_fretted_notes(notes, art_cfg)
+  if not notes or #notes == 0 then return {} end
+  art_cfg = art_cfg or M.resolve_articulation_config({}, nil, false)
+
+  local sorted = {}
+  for i, n in ipairs(notes) do sorted[i] = n end
+  table.sort(sorted, function(a, b)
+    if math.abs((a.qn or 0) - (b.qn or 0)) > 1e-6 then return (a.qn or 0) < (b.qn or 0) end
+    return (a.pitch or 60) < (b.pitch or 60)
+  end)
+
+  local out = {}
+  local ks_pm_active = false
+  local ks_max = art_cfg.ks_max_pitch or 23
+  local fx_min = art_cfg.fx_min_pitch or 96
+
+  for _, n in ipairs(sorted) do
+    local p = math.floor((n.pitch or 60) + 0.5)
+    local is_ks = art_cfg.filter_keyswitches and (p <= ks_max)
+    local is_fx = art_cfg.filter_keyswitches and (p >= fx_min)
+
+    if is_ks then
+      if art_cfg.parse_ks_pm then
+        if p == 12 or (ks_max >= 24 and p == 24) then
+          ks_pm_active = false
+        elseif p == 14 or (ks_max >= 26 and p == 26) then
+          ks_pm_active = true
+        end
+      end
+    elseif not is_fx then
+      local vel = n.vel or 90
+      local is_dead = (art_cfg.dead_vel_max > 0 and vel <= art_cfg.dead_vel_max)
+        or (art_cfg.low_vel_mode == "dead_note" and vel <= art_cfg.pm_vel_max)
+      local is_pm = (not is_dead) and (
+        ks_pm_active or (art_cfg.low_vel_mode == "palm_mute" and vel <= art_cfg.pm_vel_max)
+      )
+      local is_acc = (not is_dead) and (not is_pm) and (art_cfg.accent_vel_min <= 127 and vel >= art_cfg.accent_vel_min)
+      out[#out + 1] = {
+        qn = n.qn,
+        end_qn = n.end_qn,
+        pitch = n.pitch,
+        vel = vel,
+        chan = n.chan,
+        note_name = n.note_name,
+        is_pm = is_pm,
+        is_dead = is_dead,
+        is_accent = is_acc,
+      }
+    end
+  end
+
+  return out
+end
+
+local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, accent_first, dead_note, pm_mark)
   local cur = a
   local is_first = true
   while cur < b do
@@ -754,8 +911,18 @@ local function emit_pitched_span(tokens, body, a, b, beats, m_units, tie_after, 
       local is_last_chunk = (cur + chosen >= b)
       local prefix = (dead_note and is_first) and "\\deadNote " or ""
       local accent = (accent_first and is_first) and "->" or ""
+      local pm_suffix = ""
+      if is_first and pm_mark then
+        if pm_mark == "single" then
+          pm_suffix = '^\\markup { \\bold \\fontsize #-2 "P.M." }'
+        elseif pm_mark == "start" then
+          pm_suffix = "\\startTextSpan"
+        elseif pm_mark == "stop" then
+          pm_suffix = "\\stopTextSpan"
+        end
+      end
       local tie = ((not is_last_chunk) or tie_after) and "~" or ""
-      tokens[#tokens + 1] = prefix .. body .. DUR_TOKEN[chosen] .. accent .. tie
+      tokens[#tokens + 1] = prefix .. body .. DUR_TOKEN[chosen] .. accent .. pm_suffix .. tie
       cur = cur + chosen
       rem = rem - chosen
       is_first = false
@@ -799,7 +966,16 @@ local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
 
       local b = raw_buckets[gu]
       if not b then
-        b = { start_u = gu, end_u = end_gu, pitches = {}, max_vel = 0, qn = n.qn }
+        b = {
+          start_u = gu,
+          end_u = end_gu,
+          pitches = {},
+          max_vel = 0,
+          qn = n.qn,
+          is_pm = false,
+          is_dead = false,
+          is_accent = false,
+        }
         raw_buckets[gu] = b
       else
         if end_gu > b.end_u then b.end_u = end_gu end
@@ -811,6 +987,9 @@ local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
       b.pitches[p] = true
       local vel = n.vel or 90
       if vel > b.max_vel then b.max_vel = vel end
+      if n.is_pm then b.is_pm = true end
+      if n.is_dead then b.is_dead = true end
+      if n.is_accent then b.is_accent = true end
     end
   end
 
@@ -854,6 +1033,9 @@ local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
             tie_after = continues,
             is_onset = is_first_seg,
             qn = ev.qn,
+            is_pm = ev.is_pm,
+            is_dead = ev.is_dead,
+            is_accent = ev.is_accent,
           }
           is_first_seg = false
         end
@@ -877,10 +1059,66 @@ local function format_pitched_chord(pitches, prefer_flats)
   return "<" .. table.concat(parts, " ") .. ">"
 end
 
+local function compute_pm_marks(meas_slices)
+  local marks = {}
+  local run = {}
+  local has_span = false
+
+  local function flush_run()
+    if #run == 1 then
+      marks[run[1]] = "single"
+    elseif #run >= 2 then
+      marks[run[1]] = "start"
+      marks[run[#run]] = "stop"
+      has_span = true
+    end
+    run = {}
+  end
+
+  for mi = 1, #meas_slices do
+    local slices = meas_slices[mi]
+    if #slices == 0 then
+      flush_run()
+    else
+      for _, sl in ipairs(slices) do
+        if sl.is_onset then
+          if sl.is_pm then
+            run[#run + 1] = sl
+          else
+            flush_run()
+          end
+        end
+      end
+    end
+  end
+  flush_run()
+  return marks, has_span
+end
+
+local PM_LAYOUT_CTX = [[
+  \context {
+    \Voice
+    \override TextSpanner.style = #'dashed-line
+    \override TextSpanner.font-shape = #'upright
+    \override TextSpanner.dash-period = #0.8
+    \override TextSpanner.dash-fraction = #0.5
+    \override TextSpanner.bound-details.left.text = \markup { \bold \fontsize #-2 "P.M. " }
+    \override TextSpanner.bound-details.left.stencil-align-dir-y = #CENTER
+    \override TextSpanner.bound-details.right.text = \markup { \draw-line #'(0 . -0.8) }
+    \override TextSpanner.bound-details.right.padding = #-0.2
+    \override TextSpanner.bound-details.right.attach-dir = #RIGHT
+  }
+]]
+
 local function emit_pitched_measures(m_specs, meas_slices, opts)
   local prefer_flats = opts.prefer_flats
   local allow_dead = opts.allow_dead_notes
   local allow_accents = opts.allow_accents
+  local emit_pm = opts.emit_palm_mute
+  local pm_marks, has_pm_span = nil, false
+  if emit_pm then
+    pm_marks, has_pm_span = compute_pm_marks(meas_slices)
+  end
   local key_ly = opts.key_ly
   local lines = {}
   local cur_num, cur_denom, cur_tempo = nil, nil, nil
@@ -946,9 +1184,12 @@ local function emit_pitched_measures(m_specs, meas_slices, opts)
             emit_rest_span(tokens, cursor, sl.a, ms.beats, ms.spec.num, ms.spec.denom)
           end
           local body = format_pitched_chord(sl.pitches, prefer_flats)
-          local is_dead = allow_dead and sl.is_onset and sl.max_vel <= 32
-          local is_acc = allow_accents and sl.is_onset and sl.max_vel >= 116
-          emit_pitched_span(tokens, body, sl.a, sl.b, ms.beats, ms.m_units, sl.tie_after, is_acc, is_dead)
+          local is_dead = allow_dead and sl.is_onset and (sl.is_dead == true)
+          local is_acc = allow_accents and sl.is_onset and (
+            (sl.is_accent ~= nil and sl.is_accent) or (sl.is_accent == nil and sl.max_vel >= 116)
+          )
+          local pm_mark = (emit_pm and pm_marks) and pm_marks[sl] or nil
+          emit_pitched_span(tokens, body, sl.a, sl.b, ms.beats, ms.m_units, sl.tie_after, is_acc, is_dead, pm_mark)
           cursor = sl.b
         end
         if cursor < ms.m_units then
@@ -961,7 +1202,7 @@ local function emit_pitched_measures(m_specs, meas_slices, opts)
     end
   end
 
-  return table.concat(lines, "\n      "), active_bars
+  return table.concat(lines, "\n      "), active_bars, has_pm_span
 end
 
 local function build_chord_track_ly(m_specs, all_notes, can_compress_bar, opts)
@@ -1484,8 +1725,12 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
   local m_specs = build_measure_specs(measures)
 
   local all_notes = {}
-  for _, p in ipairs(parts) do
-    for _, n in ipairs(p.notes or {}) do
+  local cleaned_by_part = {}
+  for p_idx, p in ipairs(parts) do
+    local art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, is_bass)
+    local cleaned = M.preprocess_fretted_notes(p.notes or {}, art_cfg)
+    cleaned_by_part[p_idx] = cleaned
+    for _, n in ipairs(cleaned) do
       all_notes[#all_notes + 1] = n
     end
   end
@@ -1506,7 +1751,7 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
 
   local part_data = {}
   for p_idx, p in ipairs(parts) do
-    local pnotes = p.notes or {}
+    local pnotes = cleaned_by_part[p_idx]
     local staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
     local tab_slices = (capo > 0)
       and quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, min_pitch = min_tab_pitch })
@@ -1553,31 +1798,34 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
   local tuning_ly = format_string_tuning(tuning_spec.pitches, capo, prefer_flats)
   local clef_name = is_bass and "bass_8" or "treble_8"
   local show_names = (#parts > 1)
+  local any_pm_span = false
 
   for p_idx, pd in ipairs(part_data) do
     local emit_tempo = (p_idx == 1)
-    local staff_ly, ab = emit_pitched_measures(m_specs, pd.staff_slices, {
+    local staff_ly, ab, pm_s = emit_pitched_measures(m_specs, pd.staff_slices, {
       prefer_flats = prefer_flats,
       allow_dead_notes = true,
       allow_accents = true,
+      emit_palm_mute = (view ~= "tab_only"),
       key_ly = key_info.ly,
       emit_tempo = emit_tempo,
       compress_rests = compress_rests,
       can_compress_bar = can_compress,
     })
+    if pm_s then any_pm_span = true end
     if p_idx == 1 then active_bars = ab end
 
-    local tab_ly = (capo > 0 or (view == "tab_only" and emit_tempo))
-      and select(1, emit_pitched_measures(m_specs, pd.tab_slices, {
-        prefer_flats = prefer_flats,
-        allow_dead_notes = true,
-        allow_accents = true,
-        key_ly = key_info.ly,
-        emit_tempo = (view == "tab_only" and emit_tempo),
-        compress_rests = compress_rests,
-        can_compress_bar = can_compress,
-      }))
-      or staff_ly
+    local tab_ly, _, pm_t = emit_pitched_measures(m_specs, pd.tab_slices, {
+      prefer_flats = prefer_flats,
+      allow_dead_notes = true,
+      allow_accents = true,
+      emit_palm_mute = (view == "tab_only"),
+      key_ly = key_info.ly,
+      emit_tempo = (view == "tab_only" and emit_tempo),
+      compress_rests = compress_rests,
+      can_compress_bar = can_compress,
+    })
+    if pm_t then any_pm_span = true end
 
     local label = pd.part.name or (is_bass and ("Bass " .. p_idx) or ("Guitar " .. p_idx))
     local inst_with = show_names and string.format(
@@ -1658,7 +1906,8 @@ local function build_fretted_lilypond(measures, parts, opts, is_bass)
     short_indent_mm = show_names and 12 or 0,
   }
 
-  return wrap_lilypond_document(body, geom, preamble, "", doc_opts), geom
+  local layout_ctx = any_pm_span and PM_LAYOUT_CTX or ""
+  return wrap_lilypond_document(body, geom, preamble, layout_ctx, doc_opts), geom
 end
 
 local function build_keyboards_lilypond(measures, parts, opts)
@@ -2158,24 +2407,30 @@ local function build_custom_multi_lilypond(measures, parts, opts)
         if entry.drum_data[i].has_hits then can_compress[i] = false end
       end
     else
-      for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
       if role == "guitar" then
         has_guitar = true
-        entry.staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        local art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, false)
+        local cleaned = M.preprocess_fretted_notes(pnotes, art_cfg)
+        for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
+        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures })
         local min_p = gtr_tuning.pitches[1] + capo
         entry.tab_slices = (capo > 0)
-          and quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures, min_pitch = min_p })
+          and quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures, min_pitch = min_p })
           or entry.staff_slices
         for i = 1, #m_specs do
           if #entry.staff_slices[i] > 0 then can_compress[i] = false end
         end
       elseif role == "bass" then
-        entry.staff_slices = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
+        local art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, true)
+        local cleaned = M.preprocess_fretted_notes(pnotes, art_cfg)
+        for _, n in ipairs(cleaned) do pitched_notes[#pitched_notes + 1] = n end
+        entry.staff_slices = quantize_pitched_stream(m_specs, cleaned, grid_div, { measures = measures })
         entry.tab_slices = entry.staff_slices
         for i = 1, #m_specs do
           if #entry.staff_slices[i] > 0 then can_compress[i] = false end
         end
       elseif role == "piano" or role == "keyboards" then
+        for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
         local rh_notes, lh_notes = {}, {}
         for _, n in ipairs(pnotes) do
           if (n.pitch or 60) >= split_pitch then
@@ -2190,6 +2445,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
           if #entry.rh_slices[i] > 0 or #entry.lh_slices[i] > 0 then can_compress[i] = false end
         end
       else
+        for _, n in ipairs(pnotes) do pitched_notes[#pitched_notes + 1] = n end
         local slices, events = quantize_pitched_stream(m_specs, pnotes, grid_div, { measures = measures })
         entry.slices = slices
         entry.events = events
@@ -2238,6 +2494,7 @@ local function build_custom_multi_lilypond(measures, parts, opts)
   local bass_tuning_ly = format_string_tuning(bass_tuning.pitches, 0, prefer_flats)
   local gtr_view = opts.guitar_view or "staff_tab"
   local bass_view = opts.bass_view or "staff_tab"
+  local any_pm_span = false
 
   for p_idx, entry in ipairs(prepared) do
     local emit_tempo = (p_idx == 1)
@@ -2274,27 +2531,29 @@ local function build_custom_multi_lilypond(measures, parts, opts)
       local clef = is_b and "bass_8" or "treble_8"
       local t_ly = is_b and bass_tuning_ly or gtr_tuning_ly
 
-      local s_ly, ab = emit_pitched_measures(m_specs, entry.staff_slices, {
+      local s_ly, ab, pm_s = emit_pitched_measures(m_specs, entry.staff_slices, {
         prefer_flats = prefer_flats,
         allow_dead_notes = true,
         allow_accents = true,
+        emit_palm_mute = (vw ~= "tab_only"),
         key_ly = key_info.ly,
         emit_tempo = emit_tempo,
         compress_rests = compress_rests,
         can_compress_bar = can_compress,
       })
+      if pm_s then any_pm_span = true end
       if p_idx == 1 then active_bars = ab end
-      local tab_ly = ((not is_b and capo > 0) or (vw == "tab_only" and emit_tempo))
-        and select(1, emit_pitched_measures(m_specs, entry.tab_slices, {
-          prefer_flats = prefer_flats,
-          allow_dead_notes = true,
-          allow_accents = true,
-          key_ly = key_info.ly,
-          emit_tempo = (vw == "tab_only" and emit_tempo),
-          compress_rests = compress_rests,
-          can_compress_bar = can_compress,
-        }))
-        or s_ly
+      local tab_ly, _, pm_t = emit_pitched_measures(m_specs, entry.tab_slices, {
+        prefer_flats = prefer_flats,
+        allow_dead_notes = true,
+        allow_accents = true,
+        emit_palm_mute = (vw == "tab_only"),
+        key_ly = key_info.ly,
+        emit_tempo = (vw == "tab_only" and emit_tempo),
+        compress_rests = compress_rests,
+        can_compress_bar = can_compress,
+      })
+      if pm_t then any_pm_span = true end
 
       local gs = {}
       if vw == "staff_tab" or vw == "staff_only" then
@@ -2418,6 +2677,9 @@ local function build_custom_multi_lilypond(measures, parts, opts)
     \override Stem.details.beamed-lengths = #'(3.2 3.2 3.4)
   }
 ]]
+  end
+  if any_pm_span then
+    layout_ctx = layout_ctx .. PM_LAYOUT_CTX
   end
 
   local body = "  <<\n" .. table.concat(staff_blocks, "\n") .. "\n  >>"
