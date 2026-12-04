@@ -291,6 +291,9 @@ do
     capo = 0,
     chords_mode = "fretboards",
     key_sig = "auto",
+    art_profile = "custom",
+    low_vel_mode = "dead_note",
+    pm_vel_max = 32,
     layout_mode = "wrapped",
     dpi = 170,
   })
@@ -804,6 +807,87 @@ do
   local pdf_b, log_bpdf, dt_bpdf = compile_ly("test_custom_full_band_pdf", ly_bpdf, "-dbackend=cairo --pdf", ".pdf")
   assert(count_warnings(log_bpdf) == 0, "Custom Full Band PDF warnings:\n" .. log_bpdf)
   print(string.format("[PASS] Custom Full-Band 5-Instrument PDF: %.2fs, %d bytes, zero warnings", dt_bpdf, #(read_all(pdf_b) or "")))
+end
+
+print("\n=== 9. Ample Metal (Eclipse / Hellrazer / Ray5) Articulation & Keyswitch Verification ===")
+do
+  assert(core.detect_articulation_profile({ "VST3i: Ample Metal Eclipse (Ample Sound)" }, false) == "ample_metal_guitar")
+  assert(core.detect_articulation_profile({ "VST3i: Ample Metal Hellrazer (Ample Sound)" }, false) == "ample_metal_guitar")
+  assert(core.detect_articulation_profile({ "VST3i: Ample Metal Ray5 (Ample Sound)" }, true) == "ample_bass")
+  assert(core.detect_articulation_profile({ "VSTi: ReaSynth" }, false) == "standard")
+
+  local ms = make_measures(2, 4, 4, 140)
+  -- Metal riff with Ample keyswitches (C0=12 Sus, D0=14 PM, F0=17 HP, C7=96 FX noise) + vel<=63 PM chugs + open accents
+  local ame_notes = {
+    { qn = 0.0, end_qn = 0.25, pitch = 12, vel = 100 }, -- C0 Sustain KS (must be ignored)
+    { qn = 0.0, end_qn = 0.5,  pitch = 40, vel = 45 },  -- Low E2 PM chug (vel <= 63)
+    { qn = 0.5, end_qn = 1.0,  pitch = 40, vel = 48 },  -- Low E2 PM chug
+    { qn = 1.0, end_qn = 1.5,  pitch = 40, vel = 50 },  -- Low E2 PM chug
+    { qn = 1.5, end_qn = 2.0,  pitch = 43, vel = 110 }, -- G2 open sustain
+    { qn = 2.0, end_qn = 2.25, pitch = 14, vel = 100 }, -- D0 Palm Mute KS (must be ignored + activate PM)
+    { qn = 2.0, end_qn = 2.5,  pitch = 40, vel = 105 }, -- High vel but under D0 KS -> PM!
+    { qn = 2.5, end_qn = 3.0,  pitch = 40, vel = 105 }, -- High vel under D0 KS -> PM!
+    { qn = 3.0, end_qn = 3.25, pitch = 12, vel = 100 }, -- C0 Sustain KS (back to open)
+    { qn = 3.0, end_qn = 4.0,  pitch = 45, vel = 124 }, -- A2 accented open
+    { qn = 3.5, end_qn = 4.0,  pitch = 96, vel = 90 },  -- C7 pick scrape FX (must be ignored)
+    -- Bar 2: single isolated PM + open power chord
+    { qn = 4.0, end_qn = 4.5,  pitch = 40, vel = 30 },  -- Single isolated PM (must NOT become \deadNote!)
+    { qn = 4.5, end_qn = 6.0,  pitch = 40, vel = 115 },
+    { qn = 4.5, end_qn = 6.0,  pitch = 47, vel = 115 },
+    { qn = 6.0, end_qn = 8.0,  pitch = 42, vel = 115 },
+    { qn = 6.0, end_qn = 8.0,  pitch = 49, vel = 115 },
+  }
+
+  local ly_ame, geom_ame = core.build_lilypond(ms, {
+    { id = "ame1", name = "Ample Metal Eclipse", notes = ame_notes, fx_names = { "VST3i: Ample Metal Eclipse (Ample Sound)" } },
+  }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    art_profile = "auto",
+    chords_mode = "off",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(not ly_ame:find("\\deadNote"), "Ample Metal Eclipse low vel must emit P.M., not \\deadNote")
+  assert(ly_ame:find("\\startTextSpan"), "Expected P.M. text spanner start")
+  assert(ly_ame:find("\\stopTextSpan"), "Expected P.M. text spanner stop")
+  assert(ly_ame:find('"P.M."', 1, true), "Expected isolated P.M. markup on single muted note")
+  assert(not ly_ame:find("c,,,"), "Keyswitch C0 (12) must be filtered out")
+  assert(not ly_ame:find("d,,,"), "Keyswitch D0 (14) must be filtered out")
+
+  local png_ame, log_ame, dt_ame = compile_ly("test_ample_metal_guitar", ly_ame, "-dbackend=cairo --png -dresolution=" .. geom_ame.dpi, ".png")
+  local w_ame, h_ame = read_png_size(png_ame)
+  assert(w_ame and w_ame > 400 and h_ame > 150)
+  assert(count_warnings(log_ame) == 0, "Ample Metal Guitar warnings:\n" .. log_ame)
+  local sm_ame = core.parse_sync_log(log_ame, geom_ame)
+  local err_ame = verify_sync_roundtrip(sm_ame, ms, w_ame, h_ame, "Ample Metal Guitar")
+  print(string.format("[PASS] Ample Metal Eclipse Auto-Detect + P.M. Spanner + KS Filter PNG: %.2fs, %dx%d px, zero warnings, max_sync_err=%.5f QN", dt_ame, w_ame, h_ame, err_ame))
+
+  -- Ample Metal Ray5: keyswitch C0=12 filtered, playable B0=23 PRESERVED!
+  local amr_notes = {
+    { qn = 0.0, end_qn = 0.25, pitch = 12, vel = 100 }, -- C0 KS (ignored)
+    { qn = 0.0, end_qn = 1.0,  pitch = 23, vel = 50 },  -- Playable Low B0 PM!
+    { qn = 1.0, end_qn = 2.0,  pitch = 23, vel = 55 },  -- Playable Low B0 PM!
+    { qn = 2.0, end_qn = 4.0,  pitch = 28, vel = 105 }, -- E1 open
+  }
+  local ly_amr, geom_amr = core.build_lilypond(ms, {
+    { id = "amr1", name = "Ample Metal Ray5", notes = amr_notes, fx_names = { "VST3i: Ample Metal Ray5 (Ample Sound)" } },
+  }, {
+    instrument = "bass",
+    bass_view = "staff_tab",
+    bass_tuning = "bass_5",
+    art_profile = "auto",
+    chords_mode = "off",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(ly_amr:find("b,,,"), "Playable Low B0 (23) must be preserved on Ample Metal Ray5")
+  assert(not ly_amr:find("c,,,"), "Keyswitch C0 (12) must be filtered out on Ample Metal Ray5")
+  assert(ly_amr:find("\\startTextSpan"), "Expected P.M. spanner on Ample Metal Ray5")
+  local png_amr, log_amr, dt_amr = compile_ly("test_ample_metal_ray5", ly_amr, "-dbackend=cairo --png -dresolution=" .. geom_amr.dpi, ".png")
+  assert(count_warnings(log_amr) == 0, "Ample Metal Ray5 warnings:\n" .. log_amr)
+  print(string.format("[PASS] Ample Metal Ray5 (B0 preserved, C0 KS filtered, P.M. spanner) PNG: %.2fs, zero warnings", dt_amr))
 end
 
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
