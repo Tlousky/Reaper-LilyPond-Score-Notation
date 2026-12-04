@@ -310,6 +310,17 @@ local state = {
   vocal_chords = load_pref("vocal_chords", "off"),
 
   key_sig = load_pref("key_sig", "auto"),
+  art_profile = load_pref("art_profile", "auto"),
+  low_vel_mode = load_pref("low_vel_mode", "palm_mute"),
+  pm_vel_max = tonumber(load_pref("pm_vel_max", "63")) or 63,
+  dead_vel_max = tonumber(load_pref("dead_vel_max", "0")) or 0,
+  accent_vel_min = tonumber(load_pref("accent_vel_min", "120")) or 120,
+  filter_keyswitches = reaper.GetExtState(EXT_SECTION, "filter_keyswitches") ~= "0",
+  ks_max_pitch = tonumber(load_pref("ks_max_pitch", "23")) or 23,
+  fx_min_pitch = tonumber(load_pref("fx_min_pitch", "96")) or 96,
+  parse_ks_pm = reaper.GetExtState(EXT_SECTION, "parse_ks_pm") ~= "0",
+  grid_div = load_pref("grid_div", "16"),
+  compress_rests = reaper.GetExtState(EXT_SECTION, "compress_rests") ~= "0",
   layout_mode = load_pref("layout_mode", "wrapped"),
   export_format = EXPORT_BY_ID[saved_export_fmt] and saved_export_fmt or "pdf",
   dim_sheet = reaper.GetExtState(EXT_SECTION, "dim_sheet") == "1",
@@ -395,8 +406,8 @@ end
 
 local INSTRUMENT_KEYWORDS = {
   drums     = { "drum", "kit", "perc", "ssd", "slate", "superior", "addictive", "ezdrummer", "ggd" },
-  guitar    = { "guitar", "gtr", "acoust", "elec", "lead gtr", "rhythm", "amplitube", "neural" },
-  bass      = { "bass", "sub", "trilian", "modo bass", "ampeg" },
+  guitar    = { "guitar", "gtr", "acoust", "elec", "lead gtr", "rhythm", "amplitube", "neural", "ample metal", "eclipse", "hellrazer", "hellrazr", "ame", "amh" },
+  bass      = { "bass", "sub", "trilian", "modo bass", "ampeg", "ample metal ray", "ample bass", "amr" },
   keyboards = { "piano", "key", "synth", "organ", "rhodes", "ep", "wurli", "pad", "clav", "harpsi", "pianoteq", "keyscape" },
   vocals    = { "vocal", "vox", "voice", "choir", "sing", "melody", "soprano", "alto", "tenor", "baritone", "harmony" },
 }
@@ -590,6 +601,17 @@ local function compute_state_hash(tracks)
     state.vocal_clef,
     current_chords_mode(),
     state.key_sig,
+    state.art_profile,
+    state.low_vel_mode,
+    tostring(state.pm_vel_max),
+    tostring(state.dead_vel_max),
+    tostring(state.accent_vel_min),
+    state.filter_keyswitches and "1" or "0",
+    tostring(state.ks_max_pitch),
+    tostring(state.fx_min_pitch),
+    state.parse_ks_pm and "1" or "0",
+    state.grid_div,
+    state.compress_rests and "1" or "0",
     state.layout_mode,
     build_tempo_signature_hash(),
   }, "||")
@@ -791,7 +813,17 @@ local function build_core_opts(extra)
     vocal_clef = state.vocal_clef,
     chords_mode = current_chords_mode(),
     key_sig = state.key_sig,
-    compress_rests = true,
+    art_profile = state.art_profile,
+    low_vel_mode = state.low_vel_mode,
+    pm_vel_max = state.pm_vel_max,
+    dead_vel_max = state.dead_vel_max,
+    accent_vel_min = state.accent_vel_min,
+    filter_keyswitches = state.filter_keyswitches,
+    ks_max_pitch = state.ks_max_pitch,
+    fx_min_pitch = state.fx_min_pitch,
+    parse_ks_pm = state.parse_ks_pm,
+    grid_div = tonumber(state.grid_div) or 16,
+    compress_rests = state.compress_rests,
   }
   if extra then
     for k, v in pairs(extra) do o[k] = v end
@@ -1221,6 +1253,173 @@ local function draw_track_selector()
   end
 end
 
+local function apply_profile_defaults(prof_id)
+  local cfg = core.resolve_articulation_config({ art_profile = prof_id }, nil, prof_id == "ample_bass")
+  state.low_vel_mode = cfg.low_vel_mode
+  state.pm_vel_max = cfg.pm_vel_max
+  state.dead_vel_max = cfg.dead_vel_max
+  state.accent_vel_min = cfg.accent_vel_min
+  state.filter_keyswitches = cfg.filter_keyswitches
+  state.ks_max_pitch = cfg.ks_max_pitch
+  state.fx_min_pitch = cfg.fx_min_pitch
+  state.parse_ks_pm = cfg.parse_ks_pm
+  save_pref("low_vel_mode", state.low_vel_mode)
+  save_pref("pm_vel_max", state.pm_vel_max)
+  save_pref("dead_vel_max", state.dead_vel_max)
+  save_pref("accent_vel_min", state.accent_vel_min)
+  save_pref("filter_keyswitches", state.filter_keyswitches and "1" or "0")
+  save_pref("ks_max_pitch", state.ks_max_pitch)
+  save_pref("fx_min_pitch", state.fx_min_pitch)
+  save_pref("parse_ks_pm", state.parse_ks_pm and "1" or "0")
+end
+
+local function promote_to_custom_profile()
+  if state.art_profile ~= "custom" then
+    state.art_profile = "custom"
+    save_pref("art_profile", "custom")
+  end
+end
+
+local function draw_settings_popup()
+  local ctx = state.ctx
+  if not ImGui.BeginPopup(ctx, "##settings_popup") then return end
+
+  ImGui.Text(ctx, "Guitar / Bass VST Articulation & Keyswitches")
+  ImGui.Separator(ctx)
+
+  ImGui.Text(ctx, "VST Profile")
+  ImGui.SameLine(ctx, 175)
+  draw_combo("##art_profile", 240, state.art_profile, core.ARTICULATION_PROFILES, function(v)
+    state.art_profile = v
+    save_pref("art_profile", v)
+    if v ~= "custom" and v ~= "auto" then
+      apply_profile_defaults(v)
+    end
+    state.force_rebuild = true
+  end)
+
+  if state.art_profile == "auto" then
+    ImGui.TextDisabled(ctx, "Auto detects Ample Metal Eclipse, Hellrazer, and Ray5 from track FX.")
+  elseif state.art_profile == "ample_metal_guitar" then
+    ImGui.TextDisabled(ctx, "AME / AMH: Vel 1-63 = P.M., D0 = P.M., ignores keyswitches <= B0 (23) & FX >= C7 (96).")
+  elseif state.art_profile == "ample_bass" then
+    ImGui.TextDisabled(ctx, "Ray5 / Ample Bass: Vel 1-63 = P.M., D0 = P.M., ignores keyswitches <= G#0 (20), keeps A0/B0.")
+  elseif state.art_profile == "standard" then
+    ImGui.TextDisabled(ctx, "Standard MIDI: All notes rendered as normal; no keyswitch filtering.")
+  else
+    ImGui.TextDisabled(ctx, "Custom: Uses the thresholds and filters configured below.")
+  end
+
+  ImGui.Spacing(ctx)
+  ImGui.Text(ctx, "Low-Velocity Articulation")
+  ImGui.SameLine(ctx, 175)
+  draw_combo("##low_vel_mode", 240, state.low_vel_mode, core.LOW_VEL_MODES, function(v)
+    promote_to_custom_profile()
+    state.low_vel_mode = v
+    save_pref("low_vel_mode", v)
+    state.force_rebuild = true
+  end)
+
+  ImGui.Text(ctx, "Low-Vel / P.M. Max Velocity")
+  ImGui.SameLine(ctx, 175)
+  ImGui.SetNextItemWidth(ctx, 240)
+  local chg_pm, new_pm = ImGui.SliderInt(ctx, "##pm_vel_max", state.pm_vel_max, 1, 90)
+  if chg_pm then
+    promote_to_custom_profile()
+    state.pm_vel_max = new_pm
+    save_pref("pm_vel_max", new_pm)
+    state.force_rebuild = true
+  end
+
+  ImGui.Text(ctx, "Dead Note Max Vel (0 = Off)")
+  ImGui.SameLine(ctx, 175)
+  ImGui.SetNextItemWidth(ctx, 240)
+  local chg_dn, new_dn = ImGui.SliderInt(ctx, "##dead_vel_max", state.dead_vel_max, 0, 63)
+  if chg_dn then
+    promote_to_custom_profile()
+    state.dead_vel_max = new_dn
+    save_pref("dead_vel_max", new_dn)
+    state.force_rebuild = true
+  end
+
+  ImGui.Text(ctx, "Accent Min Vel (128 = Off)")
+  ImGui.SameLine(ctx, 175)
+  ImGui.SetNextItemWidth(ctx, 240)
+  local chg_ac, new_ac = ImGui.SliderInt(ctx, "##accent_vel_min", state.accent_vel_min, 90, 128)
+  if chg_ac then
+    promote_to_custom_profile()
+    state.accent_vel_min = new_ac
+    save_pref("accent_vel_min", new_ac)
+    state.force_rebuild = true
+  end
+
+  local chg_fks, new_fks = ImGui.Checkbox(ctx, "Ignore non-playable keyswitch & FX notes", state.filter_keyswitches)
+  if chg_fks then
+    promote_to_custom_profile()
+    state.filter_keyswitches = new_fks
+    save_pref("filter_keyswitches", new_fks and "1" or "0")
+    state.force_rebuild = true
+  end
+
+  if state.filter_keyswitches then
+    ImGui.Text(ctx, "Ignore Notes <=")
+    ImGui.SameLine(ctx, 175)
+    ImGui.SetNextItemWidth(ctx, 240)
+    local chg_ks, new_ks = ImGui.SliderInt(ctx, "##ks_max", state.ks_max_pitch, 0, 36, core.midi_to_note_label(state.ks_max_pitch))
+    if chg_ks then
+      promote_to_custom_profile()
+      state.ks_max_pitch = new_ks
+      save_pref("ks_max_pitch", new_ks)
+      state.force_rebuild = true
+    end
+
+    ImGui.Text(ctx, "Ignore High FX >=")
+    ImGui.SameLine(ctx, 175)
+    ImGui.SetNextItemWidth(ctx, 240)
+    local chg_fx, new_fx = ImGui.SliderInt(ctx, "##fx_min", state.fx_min_pitch, 84, 127, core.midi_to_note_label(state.fx_min_pitch))
+    if chg_fx then
+      promote_to_custom_profile()
+      state.fx_min_pitch = new_fx
+      save_pref("fx_min_pitch", new_fx)
+      state.force_rebuild = true
+    end
+
+    local chg_kpm, new_kpm = ImGui.Checkbox(ctx, "Track C0 (Sustain) / D0 (Palm Mute) keyswitches", state.parse_ks_pm)
+    if chg_kpm then
+      promote_to_custom_profile()
+      state.parse_ks_pm = new_kpm
+      save_pref("parse_ks_pm", new_kpm and "1" or "0")
+      state.force_rebuild = true
+    end
+  end
+
+  ImGui.Spacing(ctx)
+  ImGui.Text(ctx, "Engraving & Quantization")
+  ImGui.Separator(ctx)
+
+  ImGui.Text(ctx, "Quantization Grid")
+  ImGui.SameLine(ctx, 175)
+  draw_combo("##grid_div", 140, state.grid_div, core.GRID_OPTIONS, function(v)
+    state.grid_div = v
+    save_pref("grid_div", v)
+    state.force_rebuild = true
+  end)
+
+  local chg_cr, new_cr = ImGui.Checkbox(ctx, "Compress empty measures (multi-bar rests)", state.compress_rests)
+  if chg_cr then
+    state.compress_rests = new_cr
+    save_pref("compress_rests", new_cr and "1" or "0")
+    state.force_rebuild = true
+  end
+
+  ImGui.Spacing(ctx)
+  if ImGui.Button(ctx, "Close") then
+    ImGui.CloseCurrentPopup(ctx)
+  end
+
+  ImGui.EndPopup(ctx)
+end
+
 local function draw_toolbar()
   local ctx = state.ctx
 
@@ -1365,6 +1564,12 @@ local function draw_toolbar()
     state.dim_sheet = new_d
     save_pref("dim_sheet", new_d and "1" or "0")
   end
+
+  ImGui.SameLine(ctx)
+  if ImGui.Button(ctx, "Settings...") then
+    ImGui.OpenPopup(ctx, "##settings_popup")
+  end
+  draw_settings_popup()
 
   ImGui.SameLine(ctx)
   draw_combo("##export_fmt", 118, state.export_format, EXPORT_OPTIONS, function(v)
