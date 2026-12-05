@@ -351,7 +351,7 @@ local state = {
   running_job = nil,
   export_job = nil,
 
-  score_img = nil,
+  score_pages = {},
   score_w = 0,
   score_h = 0,
   sync_map = nil,
@@ -451,11 +451,17 @@ local function score_track_for_instrument(track, inst)
   return s
 end
 
+local function is_drum_track_candidate(track)
+  return score_track_for_instrument(track, "drums") >= 20
+end
+
 local function resolve_single_track(inst)
   if state.pinned_track and reaper.ValidatePtr2(0, state.pinned_track, "MediaTrack*") then
     return state.pinned_track
   end
   state.pinned_track = nil
+
+  local want_non_drum = (inst ~= "drums")
 
   if reaper.MIDIEditor_GetActive then
     local me = reaper.MIDIEditor_GetActive()
@@ -463,24 +469,33 @@ local function resolve_single_track(inst)
       local take = reaper.MIDIEditor_GetTake(me)
       if take and reaper.ValidatePtr2(0, take, "MediaItem_Take*") then
         local tr = reaper.GetMediaItemTake_Track(take)
-        if tr then return tr end
+        if tr and (not want_non_drum or not is_drum_track_candidate(tr)) then
+          return tr
+        end
       end
     end
   end
 
   local sel_tr = reaper.GetSelectedTrack(0, 0)
   if sel_tr and track_has_midi_items(sel_tr) then
-    return sel_tr
+    if (not want_non_drum) or (not is_drum_track_candidate(sel_tr)) then
+      return sel_tr
+    end
   end
 
   local best_tr, best_score = nil, -1
   local n_tr = reaper.CountTracks(0)
   for i = 0, n_tr - 1 do
     local tr = reaper.GetTrack(0, i)
-    local sc = score_track_for_instrument(tr, inst)
-    if sc > best_score then
-      best_score = sc
-      best_tr = tr
+    if track_has_midi_items(tr) then
+      local sc = score_track_for_instrument(tr, inst)
+      if want_non_drum and is_drum_track_candidate(tr) then
+        sc = sc - 50
+      end
+      if sc > best_score then
+        best_score = sc
+        best_tr = tr
+      end
     end
   end
   return best_tr or sel_tr
@@ -1202,6 +1217,23 @@ local function save_failed_diagnostics(job, log_text)
   if log_text then write_all(state.work_dir .. SEP .. "last_failed.log", log_text) end
 end
 
+local PAGE_GAP_PX = 8
+
+local function collect_job_png_paths(job)
+  if file_exists(job.png_path) then
+    return { job.png_path }
+  end
+  local paths = {}
+  local p = 1
+  while p <= 200 do
+    local cand = string.format("%s-page%d.png", job.out_prefix, p)
+    if not file_exists(cand) then break end
+    paths[#paths + 1] = cand
+    p = p + 1
+  end
+  return paths
+end
+
 local function poll_jobs()
   local job = state.running_job
   if job and file_exists(job.done_path) then
@@ -1216,35 +1248,56 @@ local function poll_jobs()
     end
     local log_text = read_all(job.log_path) or ""
     local elapsed = reaper.time_precise() - job.started_at
-    local png_to_load = file_exists(job.png_path) and job.png_path
-      or (file_exists(job.out_prefix .. "-page1.png") and (job.out_prefix .. "-page1.png") or nil)
+    local png_paths = (exit_code == 0) and collect_job_png_paths(job) or {}
 
-    if exit_code == 0 and png_to_load then
-      local new_img = ImGui.CreateImage(png_to_load, ImGui.ImageFlags_NoErrors)
-      if new_img then
-        if state.score_img then
-          pcall(ImGui.Detach, state.ctx, state.score_img)
+    if exit_code == 0 and #png_paths > 0 then
+      local loaded = {}
+      local page_heights = {}
+      local max_w, total_h = 0, 0
+      local load_ok = true
+      for idx_p, ppath in ipairs(png_paths) do
+        local img = ImGui.CreateImage(ppath, ImGui.ImageFlags_NoErrors)
+        if not img then
+          load_ok = false
+          break
         end
-        ImGui.Attach(state.ctx, new_img)
-        state.score_img = new_img
-        state.score_w, state.score_h = ImGui.Image_GetSize(new_img)
-        state.sync_map = core.parse_sync_log(log_text, job.extra.geom)
+        ImGui.Attach(state.ctx, img)
+        local pw, ph = ImGui.Image_GetSize(img)
+        loaded[idx_p] = { img = img, w = pw, h = ph }
+        page_heights[idx_p] = ph
+        if pw > max_w then max_w = pw end
+        total_h = total_h + ph + ((idx_p > 1) and PAGE_GAP_PX or 0)
+      end
+
+      if load_ok and #loaded > 0 then
+        for _, old_p in ipairs(state.score_pages) do
+          if old_p.img then pcall(ImGui.Detach, state.ctx, old_p.img) end
+        end
+        state.score_pages = loaded
+        state.score_w = max_w
+        state.score_h = total_h
+        state.sync_map = core.parse_sync_log(log_text, job.extra.geom, page_heights, PAGE_GAP_PX)
         state.note_count = job.extra.note_count or 0
         state.measure_count = job.extra.measure_count or 0
         local p_cnt = job.extra.part_count or 1
         local p_tag = (p_cnt > 1) and string.format("%d parts | ", p_cnt) or ""
-        state.status_text = string.format("%s | %s%d bars, %d notes | %.2fs",
-          state.active_tracks_label, p_tag, state.measure_count, state.note_count, elapsed)
+        local pg_tag = (#loaded > 1) and string.format("%d pages | ", #loaded) or ""
+        state.status_text = string.format("%s | %s%s%d bars, %d notes | %.2fs",
+          state.active_tracks_label, p_tag, pg_tag, state.measure_count, state.note_count, elapsed)
         state.error_text = nil
       else
-        state.error_text = "Failed to load rendered PNG into GPU texture."
+        for _, lp in ipairs(loaded) do
+          if lp.img then pcall(ImGui.Detach, state.ctx, lp.img) end
+        end
+        save_failed_diagnostics(job, log_text)
+        state.error_text = "Failed to load rendered PNG into GPU texture (check last_failed.log)."
       end
     else
       save_failed_diagnostics(job, log_text)
-      state.error_text = extract_lilypond_error(log_text, exit_code, png_to_load == nil)
+      state.error_text = extract_lilypond_error(log_text, exit_code, #png_paths == 0)
     end
 
-    os.remove(job.out_prefix .. "-page1.png")
+    for _, ppath in ipairs(png_paths) do os.remove(ppath) end
     cleanup_job_temp(job, false)
     state.running_job = nil
   end
@@ -1794,30 +1847,40 @@ local function draw_score_viewport()
       end
     end
 
-    if state.score_img and state.score_w > 0 and state.score_h > 0 then
+    if state.score_pages and #state.score_pages > 0 and state.score_w > 0 and state.score_h > 0 then
       local avail_w, avail_h = ImGui.GetContentRegionAvail(ctx)
       local draw_w = state.score_w * state.zoom
-      local draw_h = state.score_h * state.zoom
 
       local pad_x = math.max(10.0, (avail_w - draw_w) * 0.5)
       if state.layout_mode == "ribbon" then pad_x = 12.0 end
       local cur_sx, cur_sy = ImGui.GetCursorPos(ctx)
-      ImGui.SetCursorPos(ctx, cur_sx + pad_x, cur_sy + 10.0)
+      local base_x = cur_sx + pad_x
+      local base_y = cur_sy + 10.0
+      ImGui.SetCursorPos(ctx, base_x, base_y)
 
       local img_screen_x, img_screen_y = ImGui.GetCursorScreenPos(ctx)
       local tint = state.dim_sheet and 0xD2CEC4FF or 0xFFFFFFFF
-      ImGui.ImageWithBg(ctx, state.score_img, draw_w, draw_h, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, tint)
+      local y_acc = 0.0
 
-      if ImGui.IsItemHovered(ctx) and ImGui.IsMouseClicked(ctx, 0) and state.sync_map then
-        local mx, my = ImGui.GetMousePos(ctx)
-        local px = (mx - img_screen_x) / state.zoom
-        local py = (my - img_screen_y) / state.zoom
-        local target_qn = core.pixel_to_qn(state.sync_map, px, py)
-        if target_qn then
-          local target_sec = reaper.TimeMap2_QNToTime(0, target_qn)
-          reaper.SetEditCurPos(target_sec, true, true)
-          state.manual_scroll_pause_until = 0
+      for idx_p, pg in ipairs(state.score_pages) do
+        local pw = pg.w * state.zoom
+        local ph = pg.h * state.zoom
+        ImGui.SetCursorPos(ctx, base_x, base_y + y_acc)
+        ImGui.ImageWithBg(ctx, pg.img, pw, ph, 0.0, 0.0, 1.0, 1.0, 0xFFFFFFFF, tint)
+
+        if ImGui.IsItemHovered(ctx) and ImGui.IsMouseClicked(ctx, 0) and state.sync_map then
+          local mx, my = ImGui.GetMousePos(ctx)
+          local px = (mx - img_screen_x) / state.zoom
+          local py = (my - img_screen_y) / state.zoom
+          local target_qn = core.pixel_to_qn(state.sync_map, px, py)
+          if target_qn then
+            local target_sec = reaper.TimeMap2_QNToTime(0, target_qn)
+            reaper.SetEditCurPos(target_sec, true, true)
+            state.manual_scroll_pause_until = 0
+          end
         end
+
+        y_acc = y_acc + ph + PAGE_GAP_PX * state.zoom
       end
 
       if state.sync_map then
