@@ -1201,7 +1201,7 @@ function M.optimize_tab_fingerings(meas_slices, tuning_pitches, capo)
   -- covering a natural 4-fret box [hand_pos, hand_pos + 3] with zero arm movement.
   local all_states = {}
   for i, sl in ipairs(flat) do
-    local cands = generate_voicing_candidates(sl.pitches, open_p, n_str, 22)
+    local cands = generate_voicing_candidates(sl.pitches, open_p, n_str, 24)
     local states = {}
     for _, c in ipairs(cands) do
       if c.all_open then
@@ -1546,10 +1546,13 @@ local function quantize_pitched_stream(m_specs, notes, grid_div, opts)
     bound_set[m_offsets[mi]] = true
     bound_set[m_offsets[mi] + m_ticks_list[mi]] = true
     local bt = beats_t_list[mi]
+    local has_trip = false
     for bi = 1, #bt - 1 do
-      if beat_is_triplet[mi][bi] then
+      if beat_is_triplet[mi][bi] then has_trip = true; break end
+    end
+    if has_trip then
+      for bi = 1, #bt do
         bound_set[m_offsets[mi] + bt[bi]] = true
-        bound_set[m_offsets[mi] + bt[bi + 1]] = true
       end
     end
   end
