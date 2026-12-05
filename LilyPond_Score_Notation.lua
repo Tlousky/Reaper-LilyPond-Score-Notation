@@ -259,6 +259,18 @@ local EXPORT_OPTIONS = {
     for_pdf = false,
     open_after = true,
   },
+  {
+    id = "midi",
+    label = "MIDI (.mid)",
+    ext = ".mid",
+    dialog_title = "Save Guitar Pro / Standard MIDI (.mid)",
+    filter = "Standard MIDI File (*.mid)\0*.mid\0All Files (*.*)\0*.*\0\0",
+    keep_ly = false,
+    compile_flags = nil,
+    is_midi = true,
+    for_pdf = false,
+    open_after = false,
+  },
 }
 
 local EXPORT_BY_ID = {}
@@ -1061,6 +1073,7 @@ local function prompt_save_path(spec, initial_dir, default_stem)
     :gsub("%.[pP][dD][fF]$", "")
     :gsub("%.[lL][yY]$", "")
     :gsub("%.[pP][nN][gG]$", "")
+    :gsub("%.[mM][iI][dD][iI]?$", "")
   if out_prefix == "" then return nil end
 
   local parent_dir = out_prefix:match("^(.*)[/\\][^/\\]+$")
@@ -1069,6 +1082,22 @@ local function prompt_save_path(spec, initial_dir, default_stem)
     save_pref("last_export_dir", parent_dir)
   end
   return out_prefix
+end
+
+local function collect_project_markers()
+  local markers = {}
+  if not reaper.CountProjectMarkers or not reaper.EnumProjectMarkers then return markers end
+  local total = reaper.CountProjectMarkers(0)
+  for i = 0, (total or 0) - 1 do
+    local retval, isrgn, pos, _, name = reaper.EnumProjectMarkers(i)
+    if retval and retval > 0 and not isrgn and name and name ~= "" then
+      markers[#markers + 1] = {
+        qn = reaper.TimeMap2_timeToQN(0, pos),
+        name = name,
+      }
+    end
+  end
+  return markers
 end
 
 local function trigger_export()
@@ -1087,6 +1116,23 @@ local function trigger_export()
 
   local measures, parts = collect_project_data(tracks)
   local proj_key_map = compute_project_key_map(measures)
+  local target_path = out_prefix .. spec.ext
+
+  if spec.is_midi then
+    local midi_bytes = core.build_midi(measures, parts, build_core_opts({
+      title = proj_name,
+      key_map = proj_key_map,
+      markers = collect_project_markers(),
+    }))
+    if write_all(target_path, midi_bytes) then
+      state.error_text = nil
+      state.export_status = "Saved: " .. target_path
+    else
+      state.error_text = "Failed to write MIDI file: " .. target_path
+    end
+    return
+  end
+
   local part_names = {}
   for _, p in ipairs(parts) do part_names[#part_names + 1] = p.name end
 
@@ -1100,7 +1146,6 @@ local function trigger_export()
     key_map = proj_key_map,
   }))
 
-  local target_path = out_prefix .. spec.ext
   if not spec.compile_flags then
     if write_all(target_path, ly_code) then
       state.error_text = nil
