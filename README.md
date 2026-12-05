@@ -38,7 +38,7 @@ Forked from [Reaper-LilyPond-Drum-Notation](https://github.com/Tlousky/Reaper-Li
 - **Vocal lead sheets and harmony scores.** Auto-select treble, tenor (`treble_8`), or bass clef, disable instrumental beaming (`\autoBeamOff`), extract REAPER MIDI lyric events (`type 5`) into aligned `\lyricsto` blocks, and stack multiple vocal tracks in a `ChoirStaff`.
 - **Compact drum notation.** Preserve all drum features from the original plugin: Compact Kit and PAS / Weinberg layouts, two-voice polyphony (`Hands / Feet` and `Cymbals / Drums`), and VST drum map presets (Auto, SSD5/SST5, General MIDI, Superior Drummer 3, Addictive Drums 2, GetGood Drums).
 - **Live REAPER playback sync and click-to-seek.** A 60 FPS playhead tracks playback across wrapped pages and horizontal ribbons, scrolls automatically, and seeks REAPER on click.
-- **Flexible Save As export.** Export `PDF (.pdf)`, `PDF + .ly`, `LilyPond (.ly)`, or `PNG (.png)` through a native Save As dialog, including full multi-track keyboard and vocal scores.
+- **Flexible Save As export.** Export `PDF (.pdf)`, `PDF + .ly`, `LilyPond (.ly)`, `PNG (.png)`, or **Guitar Pro ready `MIDI (.mid)`** (SMF Type 1 at 480 PPQ with tempo, time signature, key signature, REAPER project markers, GM program changes, Channel 10 GM-remapped drums, stripped keyswitches, `P.M.`/`X` text cues, and vocal lyrics) through a native Save As dialog.
 
 ## Repository layout
 
@@ -155,7 +155,7 @@ Keep `score_notation_core.lua` in the same folder as `LilyPond_Score_Notation.lu
 - **Follow:** Smoothly scrolls the active system or playhead into view during playback.
 - **Dim:** Darkens the score background and paper tint for low-light sessions.
 - **Settings...:** Opens the configuration popup for Guitar/Bass VST articulation profiles (`Auto (Detect VST)`, `Ample Metal Guitar (AME / AMH)`, `Ample Metal Ray5 / Bass`, `Standard MIDI`, `Custom`), low-velocity articulation (`Palm Mute (P.M.)`, `Dead Note (X)`, or `None`), velocity thresholds, keyswitch/FX note filtering (`<= B0` for guitars, `<= G#0` for 5-string bass, `< A0` for keyboards/orchestral, `>= C7` high FX), `C0`/`D0` palm mute keyswitch tracking, quantization grid (`16th` / `32nd`), per-beat triplet detection (`\tuplet 3/2`), smart ergonomic tab fingering (Viterbi optimizer), and empty-measure compression.
-- **Export format + Save...:** Choose `PDF (.pdf)`, `PDF + .ly`, `LilyPond (.ly)`, or `PNG (.png)` and click **Save...** to pick a destination file.
+- **Export format + Save...:** Choose `PDF (.pdf)`, `PDF + .ly`, `LilyPond (.ly)`, `PNG (.png)`, or `MIDI (.mid)` and click **Save...** to pick a destination file. When importing `.mid` into Guitar Pro 7/8, keep Tempo, Time Signatures, and Key Signatures import enabled.
 
 ## Workflows
 
