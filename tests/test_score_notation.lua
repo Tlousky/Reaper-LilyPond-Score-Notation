@@ -690,6 +690,26 @@ do
   assert(ly_out_content:find("\\new PianoStaff"), "Exported keyboard .ly must contain PianoStaff")
   print("[PASS] Keyboards UI multi-track + Save As (.ly) verified")
 
+  -- Test MIDI (.mid) UI export writes valid SMF Type 1 synchronously with zero LilyPond spawns
+  local mid_out = OUT_DIR .. SEP .. "UIExportDemo.mid"
+  os.remove(mid_out)
+  local saved_mid = false
+  local h_mid = make_ui_harness({
+    instrument = "keyboards",
+    export_format = "midi",
+    click_save = true,
+    skip_exec = true,
+    browse_fn = function()
+      saved_mid = true
+      return 1, mid_out
+    end,
+  })
+  h_mid.step()
+  assert(saved_mid and file_exists(mid_out), "Expected UIExportDemo.mid to be written synchronously")
+  local mid_data = read_all(mid_out) or ""
+  assert(mid_data:sub(1, 4) == "MThd", "UI-exported MIDI must start with MThd")
+  print("[PASS] UI Save As MIDI (.mid) verified synchronously")
+
   -- Cleanup globals
   _G.reaper = nil
   package.loaded["imgui"] = nil
@@ -1027,6 +1047,108 @@ do
   local png_erg, log_erg, dt_erg = compile_ly("test_viterbi_ergonomic_tab", ly_erg, "-dbackend=cairo --png -dresolution=" .. geom_erg.dpi, ".png")
   assert(count_warnings(log_erg) == 0, "Viterbi tab warnings:\n" .. log_erg)
   print(string.format("[PASS] Viterbi Ergonomic Tab (12th-fret box + power chords) PNG: %.2fs, zero warnings", dt_erg))
+end
+
+print("\n=== 11. Guitar Pro / SMF Type 1 MIDI (.mid) Export Verification ===")
+do
+  local ms_midi = {
+    { index = 1, qn_start = 0.0,  qn_end = 4.0,  num = 4, denom = 4, tempo = 120 },
+    { index = 2, qn_start = 4.0,  qn_end = 7.5,  num = 7, denom = 8, tempo = 145 },
+  }
+  local midi_parts = {
+    {
+      id = "g1", name = "Ample Metal Lead", instrument = "guitar",
+      fx_names = { "VST3i: Ample Metal Eclipse (Ample Sound)" },
+      notes = {
+        { qn = 0.0, end_qn = 0.25, pitch = 12, vel = 100 }, -- C0 KS (must be stripped!)
+        { qn = 0.0, end_qn = 0.5,  pitch = 40, vel = 45 },  -- PM chug
+        { qn = 0.5, end_qn = 1.0,  pitch = 40, vel = 48 },  -- PM chug
+        { qn = 1.0, end_qn = 2.0,  pitch = 47, vel = 115 }, -- Open
+      },
+    },
+    {
+      id = "v1", name = "Lead Vocal", instrument = "vocals",
+      notes = {
+        { qn = 0.0, end_qn = 1.0, pitch = 64, vel = 95 },
+        { qn = 1.0, end_qn = 2.0, pitch = 67, vel = 95 },
+      },
+      lyrics = {
+        { qn = 0.0, text = "Hel-" },
+        { qn = 1.0, text = "lo" },
+      },
+    },
+    {
+      id = "d1", name = "SSD5 Drums", instrument = "drums",
+      fx_names = { "VSTi: SSDSampler5" },
+      notes = {
+        { qn = 0.0, pitch = 36, vel = 112 },
+        { qn = 0.0, pitch = 54, vel = 105 }, -- SSD5 Crash 1 -> must remap to GM 49!
+        { qn = 1.0, pitch = 38, vel = 110 },
+      },
+    },
+  }
+
+  local midi_bytes = core.build_midi(ms_midi, midi_parts, {
+    instrument = "guitar",
+    guitar_tuning = "drop_d",
+    capo = 2,
+    art_profile = "auto",
+    title = "Guitar Pro Test Song",
+    markers = {
+      { qn = 0.0, name = "Intro" },
+      { qn = 4.0, name = "Chorus" },
+    },
+  })
+
+  local midi_path = OUT_DIR .. SEP .. "test_guitar_pro_export.mid"
+  assert(write_all(midi_path, midi_bytes), "Failed to write MIDI file")
+
+  -- Parse SMF Type 1 header & all MTrk chunks byte-for-byte
+  assert(midi_bytes:sub(1, 4) == "MThd", "Missing MThd header")
+  local hlen, fmt, ntrks, ppq = string.unpack(">I4I2I2I2", midi_bytes, 5)
+  assert(hlen == 6 and fmt == 1 and ntrks == 4 and ppq == 480,
+    string.format("Bad MThd: len=%d fmt=%d ntrks=%d ppq=%d", hlen, fmt, ntrks, ppq))
+
+  local pos = 15
+  local tracks_parsed = {}
+  for t = 1, ntrks do
+    assert(midi_bytes:sub(pos, pos + 3) == "MTrk", "Missing MTrk for track " .. t)
+    local tlen = string.unpack(">I4", midi_bytes, pos + 4)
+    local chunk = midi_bytes:sub(pos + 8, pos + 7 + tlen)
+    assert(#chunk == tlen, "Truncated MTrk " .. t)
+    assert(chunk:sub(-3) == "\xFF\x2F\0", "Missing End-of-Track meta on track " .. t)
+    tracks_parsed[t] = chunk
+    pos = pos + 8 + tlen
+  end
+  assert(pos == #midi_bytes + 1, "Trailing bytes after last MTrk")
+
+  -- Conductor track checks: Tempo (FF 51 03), Time Sig (FF 58 04), Key Sig (FF 59 02), Markers (Intro / Chorus)
+  local tr0 = tracks_parsed[1]
+  assert(tr0:find("\xFF\x51\x03", 1, true), "Missing Tempo meta event in Track 0")
+  assert(tr0:find("\xFF\x58\x04\x04\x02", 1, true), "Missing 4/4 Time Signature in Track 0")
+  assert(tr0:find("\xFF\x58\x04\x07\x03", 1, true), "Missing 7/8 Time Signature in Track 0")
+  assert(tr0:find("\xFF\x59\x02", 1, true), "Missing Key Signature in Track 0")
+  assert(tr0:find("\xFF\x06\x05Intro", 1, true), "Missing Intro marker in Track 0")
+  assert(tr0:find("\xFF\x06\x06Chorus", 1, true), "Missing Chorus marker in Track 0")
+
+  -- Guitar track checks: Program Change 30 (Distortion Guitar), Tuning label, P.M. cue, NO C0 keyswitch (0x90 0x0C)
+  local tr_g = tracks_parsed[2]
+  assert(tr_g:find("\xC0\x1E", 1, true), "Expected GM Program 30 (Distortion Guitar) on ch 0")
+  assert(tr_g:find("Drop D (DADGBE), Capo 2", 1, true), "Expected tuning + capo instrument label")
+  assert(tr_g:find("\xFF\x01\x04P.M.", 1, true), "Expected P.M. text cue on guitar track")
+  assert(not tr_g:find("\x90\x0C", 1, true), "C0 keyswitch (12) must be stripped from exported MIDI")
+
+  -- Vocals track checks: Lyrics (FF 05)
+  local tr_v = tracks_parsed[3]
+  assert(tr_v:find("\xFF\x05\x04Hel-", 1, true) and tr_v:find("\xFF\x05\x02lo", 1, true),
+    "Expected MIDI lyric meta events on vocal track")
+
+  -- Drums track checks: Channel 10 (0x99) and SSD5 Crash 1 (54) remapped to GM Crash 1 (49 = 0x31)
+  local tr_d = tracks_parsed[4]
+  assert(tr_d:find("\x99\x24", 1, true), "Expected GM Kick (36) on Channel 10 (0x99)")
+  assert(tr_d:find("\x99\x31", 1, true), "Expected SSD5 Crash 1 (54) remapped to GM Crash 1 (49) on Channel 10")
+
+  print(string.format("[PASS] SMF Type 1 MIDI (.mid): %d bytes, 4 tracks, 480 PPQ, tempo/meter/key/markers/P.M./lyrics/GM-drums verified", #midi_bytes))
 end
 
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
