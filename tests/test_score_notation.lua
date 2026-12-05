@@ -1191,4 +1191,158 @@ do
   print(string.format("[PASS] Empty Guitar track (20 bars rest) PNG: %.2fs, zero warnings", dt_emp))
 end
 
+print("\n=== 13. 130-Bar Multi-Page GPU Texture Limit & Auto-Track Drum Exclusion Regressions ===")
+do
+  -- 13A: 130-bar, 1560-note Guitar Staff+Tab+ChordNames -> must paginate into A4 PNG pages all <= 4096px
+  local ms130 = make_measures(130, 4, 4, 130)
+  local dense_notes = {}
+  local riff = { 40, 47, 52, 43, 45, 50, 40, 47, 52, 55, 52, 47 }
+  for bar = 0, 129 do
+    for s = 0, 11 do
+      local q = bar * 4.0 + (s % 8) * 0.5
+      dense_notes[#dense_notes + 1] = {
+        qn = q,
+        end_qn = q + 0.45,
+        pitch = riff[(s % #riff) + 1],
+        vel = (s % 3 == 0) and 48 or 105,
+      }
+    end
+  end
+  local ly_130, geom_130 = core.build_lilypond(ms130, { { id = "g130", name = "Dense Guitar", notes = dense_notes } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    chords_mode = "names",
+    art_profile = "ample_metal_guitar",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  assert(geom_130.paginated == true, "130-bar score MUST enable paginated A4 PNG output to stay within GPU texture limits")
+
+  -- Compile multi-page PNGs
+  local base_130 = OUT_DIR .. SEP .. "test_130bar_multipage"
+  local ly_path_130 = base_130 .. ".ly"
+  local log_path_130 = base_130 .. ".log"
+  assert(write_all(ly_path_130, ly_130))
+  for p = 1, 50 do os.remove(string.format("%s-page%d.png", base_130, p)) end
+  os.remove(base_130 .. ".png")
+  local t0 = os.clock()
+  if IS_WINDOWS then
+    local cmd_p = base_130 .. "_run.cmd"
+    assert(write_all(cmd_p, string.format('@echo off\r\nset GIO_USE_VFS=local\r\n"%s" -dbackend=cairo --png -dresolution=%d -o "%s" "%s" > "%s" 2>&1\r\nexit /b %%ERRORLEVEL%%\r\n',
+      LILYPOND_EXE, geom_130.dpi, base_130, ly_path_130, log_path_130)))
+    local ok = os.execute('cmd.exe /D /C ""' .. cmd_p .. '""')
+    os.remove(cmd_p)
+    assert(ok == true or ok == 0, "130-bar LilyPond compile failed:\n" .. (read_all(log_path_130) or ""))
+  else
+    local ok = os.execute(string.format("GIO_USE_VFS=local %s -dbackend=cairo --png -dresolution=%d -o %s %s > %s 2>&1",
+      sh_quote(LILYPOND_EXE), geom_130.dpi, sh_quote(base_130), sh_quote(ly_path_130), sh_quote(log_path_130)))
+    assert(ok == true or ok == 0)
+  end
+  local dt_130 = os.clock() - t0
+  local log_130 = read_all(log_path_130) or ""
+  assert(count_warnings(log_130) == 0, "130-bar multi-page warnings:\n" .. log_130)
+
+  local page_heights = {}
+  local max_w, max_h, total_h = 0, 0, 0
+  local p = 1
+  while true do
+    local pp = string.format("%s-page%d.png", base_130, p)
+    if not file_exists(pp) then break end
+    local pw, ph = read_png_size(pp)
+    assert(pw and ph and pw <= 4096 and ph <= 4096,
+      string.format("Page %d texture %dx%d exceeds 4096px GPU safety bound!", p, pw or 0, ph or 0))
+    page_heights[p] = ph
+    if pw > max_w then max_w = pw end
+    if ph > max_h then max_h = ph end
+    total_h = total_h + ph + ((p > 1) and 8 or 0)
+    p = p + 1
+  end
+  assert(#page_heights >= 3, "Expected >= 3 paginated A4 PNG pages for 130-bar Guitar score, got " .. #page_heights)
+
+  local sm_130 = core.parse_sync_log(log_130, geom_130, page_heights, 8)
+  local err_130 = verify_sync_roundtrip(sm_130, ms130, max_w, total_h, "130-Bar Multi-Page")
+  print(string.format("[PASS] 130-Bar Dense Guitar Multi-Page PNG: %.2fs, %d pages (max page %dx%d px <= 4096), zero warnings, max_sync_err=%.5f QN",
+    dt_130, #page_heights, max_w, max_h, err_130))
+
+  -- 13B: Auto-track must NOT select Drums-A when Guitar preset is active even if Drums-A is selected in REAPER
+  local chosen_track_in_ly = nil
+  local drum_and_gtr = {
+    { name = "Drums-A",     guid = "{DRUMS}", notes = { { s = 0, e = 240, p = 36, v = 110 } } },
+    { name = "Lead Guitar", guid = "{GTR}",   notes = { { s = 0, e = 480, p = 52, v = 100 } } },
+  }
+  local ext_s = { lilypond_path = LILYPOND_EXE, instrument = "guitar", export_format = "ly", scope = "track" }
+  local ly_auto_out = OUT_DIR .. SEP .. "AutoTrackNoDrum.ly"
+  os.remove(ly_auto_out)
+  local mock_ig = setmetatable({
+    Cond_FirstUseEver = 1, ConfigFlags_DockingEnable = 1, ChildFlags_Borders = 1, Col_ChildBg = 1,
+    WindowFlags_None = 0, WindowFlags_HorizontalScrollbar = 1, HoveredFlags_ChildWindows = 1,
+    CreateContext = function() return {} end,
+    Begin = function() return true, true end,
+    BeginCombo = function() return false end,
+    BeginChild = function() return false end,
+    BeginPopup = function() return false end,
+    Button = function(_, lbl)
+      if lbl == "Save..." and not chosen_track_in_ly then chosen_track_in_ly = true; return true end
+      return false
+    end,
+    Checkbox = function(_, _, v) return false, v end,
+  }, { __index = function() return function() return false end end })
+  package.loaded["imgui"] = function() return mock_ig end
+  local def_fn = nil
+  _G.reaper = {
+    ImGui_GetBuiltinPath = function() return tests_dir end,
+    GetExtState = function(_, k) return ext_s[k] or "" end,
+    SetExtState = function(_, k, v) ext_s[k] = v end,
+    GetResourcePath = function() return OUT_DIR end,
+    file_exists = file_exists, RecursiveCreateDirectory = ensure_dir, time_precise = os.clock,
+    CountTracks = function() return #drum_and_gtr end,
+    GetTrack = function(_, idx) return drum_and_gtr[idx + 1] end,
+    GetSelectedTrack = function() return drum_and_gtr[1] end, -- Drums-A is selected!
+    GetTrackName = function(tr) return true, tr.name end,
+    GetTrackGUID = function(tr) return tr.guid end,
+    GetTrackMIDINoteNameEx = function() return "" end,
+    ValidatePtr2 = function() return true end,
+    TrackFX_GetCount = function() return 0 end,
+    CountTrackMediaItems = function() return 1 end,
+    GetTrackMediaItem = function(tr) return { track = tr } end,
+    GetActiveTake = function(it) return { track = it.track } end,
+    TakeIsMIDI = function() return true end,
+    GetMediaItemInfo_Value = function(_, k)
+      if k == "B_MUTE" then return 0 end
+      if k == "D_POSITION" then return 0.0 end
+      if k == "D_LENGTH" then return 4.0 end
+      return 1
+    end,
+    GetMediaTrackInfo_Value = function() return 0 end,
+    MIDI_GetTrackHash = function() return true, "h1" end,
+    CountTempoTimeSigMarkers = function() return 0 end,
+    TimeMap_GetMeasureInfo = function(_, idx)
+      if idx >= 1 then return false end
+      return true, 0.0, 4.0, 4, 4, 120
+    end,
+    TimeMap2_timeToQN = function(_, t) return t * 2.0 end,
+    MIDI_CountEvts = function(tk) return true, #tk.track.notes, 0, 0 end,
+    MIDI_GetNote = function(tk, idx)
+      local n = tk.track.notes[idx + 1]
+      return true, false, false, n.s, n.e, 0, n.p, n.v
+    end,
+    MIDI_GetProjQNFromPPQPos = function(_, ppq) return ppq / 480.0 end,
+    GetProjectLength = function() return 2.0 end,
+    GetProjectName = function() return "AutoTest.rpp" end,
+    EnumProjects = function() return nil, OUT_DIR .. SEP .. "AutoTest.rpp" end,
+    JS_Dialog_BrowseForSaveFile = function() return 1, ly_auto_out end,
+    ExecProcess = function() return "0\n" end,
+    defer = function(fn) def_fn = fn end,
+  }
+  assert(loadfile(root_dir .. SEP .. "LilyPond_Score_Notation.lua"))()
+  if def_fn then def_fn() end
+  local auto_ly = read_all(ly_auto_out) or ""
+  assert(auto_ly:find("Lead Guitar", 1, true) and not auto_ly:find("Drums-A", 1, true),
+    "Guitar preset auto-selected Drums-A instead of Lead Guitar!")
+  _G.reaper = nil
+  package.loaded["imgui"] = nil
+  print("[PASS] Auto-track regression verified: Guitar preset skips selected Drums-A and selects Lead Guitar")
+end
+
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
