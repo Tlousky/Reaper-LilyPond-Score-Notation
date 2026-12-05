@@ -1151,4 +1151,44 @@ do
   print(string.format("[PASS] SMF Type 1 MIDI (.mid): %d bytes, 4 tracks, 480 PPQ, tempo/meter/key/markers/P.M./lyrics/GM-drums verified", #midi_bytes))
 end
 
+print("\n=== 12. Lead Guitar Edge Cases (Mixed Half-Note + Triplet Bar, 16-Bar Rests, 24th Fret, Empty Track) ===")
+do
+  local ms20 = make_measures(20, 4, 4, 130)
+  -- Bars 1-16 empty rests, Bar 17: half note (beats 1-2) + triplet 8ths (beat 3) + 24th fret E6 (MIDI 88, beat 4)
+  local lead_edge_notes = {
+    { qn = 64.0,       end_qn = 66.0,       pitch = 76, vel = 105 }, -- Half note across beats 1-2
+    { qn = 66.0,       end_qn = 66.33,      pitch = 79, vel = 100 }, -- Beat 3 triplet
+    { qn = 66 + 1/3,   end_qn = 66.66,      pitch = 81, vel = 100 },
+    { qn = 66 + 2/3,   end_qn = 66.99,      pitch = 83, vel = 100 },
+    { qn = 67.0,       end_qn = 68.0,       pitch = 88, vel = 115 }, -- Fret 24 on high E!
+  }
+  local ly_edge, geom_edge = core.build_lilypond(ms20, { { id = "lg1", name = "Lead Guitar", notes = lead_edge_notes } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    guitar_tuning = "standard",
+    chords_mode = "names",
+    detect_triplets = true,
+    smart_tab_fingering = true,
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  local png_e, log_e, dt_e = compile_ly("test_lead_guitar_edge", ly_edge, "-dbackend=cairo --png -dresolution=" .. geom_edge.dpi, ".png")
+  local we, he = read_png_size(png_e)
+  assert(we and we > 400 and he > 150)
+  assert(count_warnings(log_e) == 0, "Lead Guitar edge case warnings:\n" .. log_e)
+  print(string.format("[PASS] Lead Guitar 16-bar rests + half-note/triplet bar + 24th fret PNG: %.2fs, zero warnings", dt_e))
+
+  -- Empty track (0 notes)
+  local ly_empty, geom_empty = core.build_lilypond(ms20, { { id = "lg0", name = "Empty Guitar", notes = {} } }, {
+    instrument = "guitar",
+    guitar_view = "staff_tab",
+    chords_mode = "names",
+    layout_mode = "wrapped",
+    dpi = 170,
+  })
+  local _, log_emp, dt_emp = compile_ly("test_lead_guitar_empty", ly_empty, "-dbackend=cairo --png -dresolution=" .. geom_empty.dpi, ".png")
+  assert(count_warnings(log_emp) == 0, "Empty Guitar warnings:\n" .. log_emp)
+  print(string.format("[PASS] Empty Guitar track (20 bars rest) PNG: %.2fs, zero warnings", dt_emp))
+end
+
 print("\nALL MULTI-INSTRUMENT VERIFICATION TESTS PASSED!")
