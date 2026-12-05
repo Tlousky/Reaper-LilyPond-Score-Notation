@@ -2016,23 +2016,25 @@ function M.compute_safe_layout(measures, active_bar_count, opts)
   local layout_mode = opts.layout_mode or "wrapped"
   local has_header = opts.for_pdf_export or opts.show_header
   local staff_mult = math.max(1.0, opts.staff_count or 1.0)
+  local paginated = false
 
   if not opts.for_pdf_export then
     if layout_mode == "ribbon" then
       local bars = math.max(1, active_bar_count)
       paper_w = math.max(180, bars * 50)
       local est_px_w = (paper_w / 25.4) * dpi
-      if est_px_w > 15200 then
-        dpi = math.max(72, math.floor(15200 * 25.4 / paper_w))
+      if est_px_w > 7600 then
+        dpi = math.max(72, math.floor(7600 * 25.4 / paper_w))
       end
     else
-      local bars_per_sys = (staff_mult >= 2.5) and 2.8 or 3.2
+      local bars_per_sys = (staff_mult >= 2.5) and 2.5 or 3.0
       local est_systems = math.max(1, math.ceil(active_bar_count / bars_per_sys))
       local ss_mm = (staff_size / 4.0) * (25.4 / 72.27)
-      local est_h_mm = (has_header and 28 or 12) + est_systems * ((10.5 * staff_mult + 6.0) * ss_mm)
+      local est_h_mm = (has_header and 28 or 12) + est_systems * ((11.5 * staff_mult + 6.5) * ss_mm)
       local est_px_h = (est_h_mm / 25.4) * dpi
-      if est_px_h > 15000 then
-        dpi = math.max(80, math.floor(15000 * 25.4 / est_h_mm))
+      if active_bar_count > 24 or est_px_h > 3600 then
+        paginated = true
+        dpi = math.min(dpi, 170)
       end
     end
   end
@@ -2041,6 +2043,7 @@ function M.compute_safe_layout(measures, active_bar_count, opts)
     staff_size = staff_size,
     dpi = dpi,
     paper_width_mm = paper_w,
+    paginated = paginated,
     top_margin_mm = has_header and 12 or 4,
     bottom_margin_mm = has_header and 12 or 4,
     left_margin_mm = has_header and 12 or 6,
@@ -2079,9 +2082,10 @@ local function build_sync_blocks(emit_sync)
   evenFooterMarkup = ##f
   page-post-process =
   #(lambda (layout pages)
-     (let ((idx 0))
+     (let ((idx 0) (pidx 0))
        (for-each
          (lambda (page)
+           (set! pidx (+ pidx 1))
            (let ((lines (ly:prob-property page 'lines '()))
                  (confs (ly:prob-property page 'configuration '())))
              (for-each
@@ -2091,8 +2095,8 @@ local function build_sync_blocks(emit_sync)
                        (let* ((xoff (ly:prob-property line 'x-offset 0.0))
                               (yext (ly:grob-extent sys sys Y)))
                          (set! idx (+ idx 1))
-                         (ly:message "SYNC_SYS\t~a\t~a\t~a\t~a\t~a\t~a"
-                                     idx (object-address sys) xoff conf (car yext) (cdr yext))))))
+                         (ly:message "SYNC_SYS\t~a\t~a\t~a\t~a\t~a\t~a\t~a"
+                                     pidx idx (object-address sys) xoff conf (car yext) (cdr yext))))))
                lines confs)))
          pages)))
 ]]
@@ -2115,6 +2119,9 @@ local function wrap_lilypond_document(body_ly, geom, extra_preamble, extra_layou
   elseif (opts.layout_mode or "wrapped") == "ribbon" then
     paper_size_str = string.format("  paper-width = %d\\mm\n", geom.paper_width_mm)
     page_breaking_str = "  page-breaking = #ly:one-line-auto-height-breaking\n"
+  elseif geom.paginated then
+    paper_size_str = "  #(set-paper-size \"a4\")\n"
+    page_breaking_str = ""
   else
     paper_size_str = string.format("  paper-width = %d\\mm\n", geom.paper_width_mm)
     page_breaking_str = "  page-breaking = #ly:one-page-breaking\n"
@@ -2133,7 +2140,7 @@ local function wrap_lilypond_document(body_ly, geom, extra_preamble, extra_layou
 
   local indent_mm = opts.indent_mm or 0
   local short_indent_mm = opts.short_indent_mm or 0
-  local sys_spacing_str = opts.for_pdf_export and "" or
+  local sys_spacing_str = (opts.for_pdf_export or geom.paginated) and "" or
     "  system-system-spacing = #'((basic-distance . 12) (minimum-distance . 8) (padding . 3.0) (stretchability . 6))\n"
 
   return string.format([[
@@ -3472,19 +3479,31 @@ function M.build_lilypond(measures, parts_or_notes, opts)
   return build_drums_lilypond(measures, parts[1], opts)
 end
 
-function M.parse_sync_log(log_text, geom)
+function M.parse_sync_log(log_text, geom, page_heights, page_gap_px)
   geom = geom or {}
   local staff_size = geom.staff_size or 18
   local dpi = geom.dpi or 175
   local left_mm = geom.left_margin_mm or 6
   local top_mm = geom.top_margin_mm or 4
   local start_qn = geom.score_start_qn or 0
+  local gap = page_gap_px or 8
 
   local ss_mm = (staff_size / 4.0) * (25.4 / 72.27)
   local px_per_mm = dpi / 25.4
   local ss_px = ss_mm * px_per_mm
   local left_px = left_mm * px_per_mm
   local top_px = top_mm * px_per_mm
+  local default_page_h = 297.0 * px_per_mm
+
+  local function page_y_offset(pidx)
+    if pidx <= 1 then return 0.0 end
+    local acc = 0.0
+    for p = 1, pidx - 1 do
+      local ph = (page_heights and page_heights[p]) or default_page_h
+      acc = acc + ph + gap
+    end
+    return acc
+  end
 
   local sys_by_addr = {}
   local systems = {}
@@ -3492,16 +3511,23 @@ function M.parse_sync_log(log_text, geom)
 
   for line in (log_text or ""):gmatch("[^\r\n]+") do
     if line:sub(1, 9) == "SYNC_SYS\t" then
-      local idx_s, addr, xoff_s, conf_s, y0_s, y1_s =
-        line:match("^SYNC_SYS\t(%d+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)")
+      local pidx_s, idx_s, addr, xoff_s, conf_s, y0_s, y1_s =
+        line:match("^SYNC_SYS\t(%d+)\t(%d+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)")
+      if not pidx_s then
+        pidx_s = "1"
+        idx_s, addr, xoff_s, conf_s, y0_s, y1_s =
+          line:match("^SYNC_SYS\t(%d+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)\t(%S+)")
+      end
       if idx_s then
+        local pidx = tonumber(pidx_s) or 1
         local idx = tonumber(idx_s)
         local xoff = tonumber(xoff_s) or 0
         local conf = tonumber(conf_s) or 0
         local y0 = tonumber(y0_s) or -10
         local y1 = tonumber(y1_s) or 0
-        local y_ref = top_px + conf * ss_px
+        local y_ref = page_y_offset(pidx) + top_px + conf * ss_px
         local sys = {
+          page = pidx,
           sid = idx,
           addr = addr,
           xoff_px = left_px + xoff * ss_px,
