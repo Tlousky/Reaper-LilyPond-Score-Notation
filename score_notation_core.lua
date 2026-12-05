@@ -3694,4 +3694,292 @@ function M.pixel_to_qn(sync_map, x_px, y_px)
   return cols[#cols].qn
 end
 
+local KEY_MIDI_SIG = {
+  C = { 0, 0 }, G = { 1, 0 }, D = { 2, 0 }, A = { 3, 0 }, E = { 4, 0 }, B = { 5, 0 },
+  Gb = { -6, 0 }, Db = { -5, 0 }, Ab = { -4, 0 }, Eb = { -3, 0 }, Bb = { -2, 0 }, F = { -1, 0 },
+  Am = { 0, 1 }, Em = { 1, 1 }, Bm = { 2, 1 }, ["F#m"] = { 3, 1 }, ["C#m"] = { 4, 1 }, ["G#m"] = { 5, 1 },
+  Ebm = { -6, 1 }, Bbm = { -5, 1 }, Fm = { -4, 1 }, Cm = { -3, 1 }, Gm = { -2, 1 }, Dm = { -1, 1 },
+}
+
+local PIECE_TO_GM_MIDI = {
+  bd = 36, bd2 = 35, sn = 38, snp = 40, ss = 37, hc = 39,
+  hh = 42, hhc = 42, hho = 46, hhho = 46, hhp = 44,
+  tomh = 48, tommh = 47, tomml = 45, toml = 43, tomfl = 41,
+  cymc = 49, cymca = 57, cymr = 51, rb = 53, cyms = 55, cymch = 52,
+  cb = 56, tamb = 54,
+}
+
+local function encode_vlq(v)
+  v = math.max(0, math.floor(v + 0.5))
+  local bytes = { v & 0x7F }
+  v = v >> 7
+  while v > 0 do
+    bytes[#bytes + 1] = (v & 0x7F) | 0x80
+    v = v >> 7
+  end
+  local out = {}
+  for i = #bytes, 1, -1 do out[#out + 1] = string.char(bytes[i]) end
+  return table.concat(out)
+end
+
+local function midi_meta_event(meta_type, data_bytes)
+  return string.char(0xFF, meta_type) .. encode_vlq(#data_bytes) .. data_bytes
+end
+
+local function pack_midi_track(events)
+  table.sort(events, function(a, b)
+    if a.tick ~= b.tick then return a.tick < b.tick end
+    if a.order ~= b.order then return a.order < b.order end
+    return (a.seq or 0) < (b.seq or 0)
+  end)
+  local body = {}
+  local last_tick = 0
+  for _, ev in ipairs(events) do
+    local dt = math.max(0, ev.tick - last_tick)
+    body[#body + 1] = encode_vlq(dt) .. ev.bytes
+    last_tick = ev.tick
+  end
+  body[#body + 1] = "\0\xFF\x2F\0"
+  local track_bytes = table.concat(body)
+  return "MTrk" .. string.pack(">I4", #track_bytes) .. track_bytes
+end
+
+local function choose_gm_program(role, part_name, art_cfg)
+  local nl = (part_name or ""):lower()
+  if role == "guitar" then
+    if nl:find("acoust", 1, true) or nl:find("nylon", 1, true) then return 25 end
+    if nl:find("clean", 1, true) or nl:find("jazz", 1, true) then return 27 end
+    if (art_cfg and art_cfg.profile_id == "ample_metal_guitar") or nl:find("metal", 1, true) or nl:find("dist", 1, true) or nl:find("lead", 1, true) then
+      return 30
+    end
+    return 29
+  elseif role == "bass" then
+    if (art_cfg and art_cfg.profile_id == "ample_bass") or nl:find("pick", 1, true) or nl:find("metal", 1, true) then
+      return 34
+    end
+    if nl:find("synth", 1, true) or nl:find("moog", 1, true) then return 38 end
+    return 33
+  elseif role == "vocals" then
+    return 52
+  elseif role == "piano" or role == "keyboards" or role == "treble" or role == "bass_clef" then
+    if nl:find("rhodes", 1, true) or nl:find("ep", 1, true) or nl:find("electric piano", 1, true) then return 4 end
+    if nl:find("organ", 1, true) then return 16 end
+    if nl:find("violin", 1, true) then return 40 end
+    if nl:find("cello", 1, true) then return 42 end
+    if nl:find("string", 1, true) then return 48 end
+    if nl:find("pad", 1, true) then return 88 end
+    if nl:find("synth", 1, true) or nl:find("lead", 1, true) then return 81 end
+    return 0
+  end
+  return 0
+end
+
+local function denom_to_power(denom)
+  local d = tonumber(denom) or 4
+  if d == 1 then return 0 end
+  if d == 2 then return 1 end
+  if d == 4 then return 2 end
+  if d == 8 then return 3 end
+  if d == 16 then return 4 end
+  if d == 32 then return 5 end
+  return 2
+end
+
+function M.build_midi(measures, parts_or_notes, opts)
+  opts = opts or {}
+  if not measures or #measures == 0 then
+    measures = { { index = 1, qn_start = 0, qn_end = 4, num = 4, denom = 4, tempo = 120 } }
+  end
+  local parts = normalize_parts(parts_or_notes, opts)
+  local global_inst = opts.instrument or "guitar"
+  local PPQ = 480
+  local score_start_qn = measures[1].qn_start
+  local score_end_qn = measures[#measures].qn_end
+
+  local function qn_to_tick(qn)
+    return math.max(0, math.floor(((qn - score_start_qn) * PPQ) + 0.5))
+  end
+
+  -- Pre-filter pitched notes across all parts for key map when not already supplied
+  local all_pitched_notes = {}
+  local prepared_parts = {}
+  for p_idx, p in ipairs(parts) do
+    local role = resolve_part_role(p, global_inst)
+    local pnotes = p.notes or {}
+    local art_cfg = nil
+    local cleaned = pnotes
+    if role == "guitar" or role == "bass" then
+      art_cfg = M.resolve_articulation_config(opts, p.fx_names or opts.fx_names, role == "bass")
+      cleaned = M.preprocess_fretted_notes(pnotes, art_cfg)
+      for _, n in ipairs(cleaned) do all_pitched_notes[#all_pitched_notes + 1] = n end
+    elseif role ~= "drums" then
+      cleaned = M.filter_non_fretted_notes(pnotes, opts)
+      for _, n in ipairs(cleaned) do all_pitched_notes[#all_pitched_notes + 1] = n end
+    end
+    prepared_parts[p_idx] = {
+      part = p,
+      role = role,
+      art_cfg = art_cfg,
+      notes = cleaned,
+    }
+  end
+
+  local key_map = opts.key_map or M.detect_key_map(measures, all_pitched_notes, opts.key_sig)
+
+  -- Track 0: Conductor Track (Title, Tempo, Time Signatures, Key Signatures, Project Markers)
+  local cond_events = {}
+  local seq = 0
+  local function add_ev(list, tick, order, bytes)
+    seq = seq + 1
+    list[#list + 1] = { tick = tick, order = order, seq = seq, bytes = bytes }
+  end
+
+  local title = opts.title or "Score"
+  add_ev(cond_events, 0, 0, midi_meta_event(0x03, title))
+
+  local cur_num, cur_denom, cur_tempo, cur_key_id = nil, nil, nil, nil
+  for mi, m in ipairs(measures) do
+    local tick = qn_to_tick(m.qn_start)
+    if m.num ~= cur_num or m.denom ~= cur_denom then
+      local ts_bytes = string.char(m.num & 0xFF, denom_to_power(m.denom), 24, 8)
+      add_ev(cond_events, tick, 1, midi_meta_event(0x58, ts_bytes))
+      cur_num, cur_denom = m.num, m.denom
+    end
+    local bpm = math.max(20, math.min(400, m.tempo or 120))
+    if not cur_tempo or math.abs(bpm - cur_tempo) >= 0.25 then
+      local us = math.floor(60000000.0 / bpm + 0.5)
+      local t_bytes = string.char((us >> 16) & 0xFF, (us >> 8) & 0xFF, us & 0xFF)
+      add_ev(cond_events, tick, 1, midi_meta_event(0x51, t_bytes))
+      cur_tempo = bpm
+    end
+    local k_info = (key_map and (key_map[mi] or key_map[1])) or nil
+    if k_info and k_info.id ~= cur_key_id then
+      local sig = KEY_MIDI_SIG[k_info.id] or { 0, 0 }
+      local ks_bytes = string.char(sig[1] & 0xFF, sig[2] & 0xFF)
+      add_ev(cond_events, tick, 1, midi_meta_event(0x59, ks_bytes))
+      cur_key_id = k_info.id
+    end
+  end
+
+  for _, mk in ipairs(opts.markers or {}) do
+    if mk.qn and mk.qn >= score_start_qn - 1e-4 and mk.qn <= score_end_qn + 1e-4 and mk.name and mk.name ~= "" then
+      add_ev(cond_events, qn_to_tick(mk.qn), 2, midi_meta_event(0x06, mk.name))
+    end
+  end
+
+  local track_chunks = { pack_midi_track(cond_events) }
+
+  -- Instrument tracks (Track 1..N)
+  local next_ch = 0
+  local function alloc_channel(is_drums)
+    if is_drums then return 9 end
+    if next_ch == 9 then next_ch = 10 end
+    local ch = next_ch
+    next_ch = (next_ch + 1) % 16
+    if next_ch == 9 then next_ch = 10 end
+    return ch
+  end
+
+  local grid_div = (opts.grid_div == 32) and 32 or 16
+  local q_step_ticks = (grid_div == 32) and (PPQ // 8) or (PPQ // 4)
+
+  for p_idx, entry in ipairs(prepared_parts) do
+    local role = entry.role
+    local p = entry.part
+    local is_drums = (role == "drums")
+    local ch = alloc_channel(is_drums)
+    local tr_events = {}
+
+    local track_label = p.name or ("Track " .. tostring(p_idx))
+    local inst_label = track_label
+    if role == "guitar" then
+      local t_spec = GUITAR_TUNING_BY_ID[opts.guitar_tuning or "standard"] or M.GUITAR_TUNINGS[1]
+      local cap = tonumber(opts.capo) or 0
+      inst_label = track_label .. " [" .. t_spec.label .. (cap > 0 and (", Capo " .. cap) or "") .. "]"
+    elseif role == "bass" then
+      local t_spec = BASS_TUNING_BY_ID[opts.bass_tuning or "bass_4"] or M.BASS_TUNINGS[1]
+      inst_label = track_label .. " [" .. t_spec.label .. "]"
+    end
+
+    add_ev(tr_events, 0, 0, midi_meta_event(0x03, track_label))
+    add_ev(tr_events, 0, 1, midi_meta_event(0x04, inst_label))
+    if not is_drums then
+      local prog = choose_gm_program(role, track_label, entry.art_cfg)
+      add_ev(tr_events, 0, 3, string.char(0xC0 | ch, prog & 0x7F))
+    end
+
+    if is_drums then
+      local fallback = M.detect_fallback_preset(entry.notes, p.fx_names or opts.fx_names)
+      local map_id = opts.map_id or "auto"
+      for _, n in ipairs(entry.notes) do
+        if n.qn >= score_start_qn - 1e-4 and n.qn <= score_end_qn + 1e-4 then
+          local piece = M.resolve_piece(n, map_id, fallback)
+          local gm_pitch = (piece and PIECE_TO_GM_MIDI[piece]) or math.max(0, math.min(127, math.floor((n.pitch or 36) + 0.5)))
+          local vel = math.max(1, math.min(127, math.floor((n.vel or 96) + 0.5)))
+          local t_on = qn_to_tick(n.qn)
+          local t_off = t_on + (PPQ // 4)
+          add_ev(tr_events, t_on, 6, string.char(0x90 | ch, gm_pitch & 0x7F, vel))
+          add_ev(tr_events, t_off, 4, string.char(0x80 | ch, gm_pitch & 0x7F, 0))
+        end
+      end
+    else
+      local sorted_notes = {}
+      for i, n in ipairs(entry.notes) do sorted_notes[i] = n end
+      table.sort(sorted_notes, function(a, b)
+        if math.abs((a.qn or 0) - (b.qn or 0)) > 1e-6 then return (a.qn or 0) < (b.qn or 0) end
+        return (a.pitch or 60) < (b.pitch or 60)
+      end)
+
+      local in_pm = false
+      for _, n in ipairs(sorted_notes) do
+        if n.qn >= score_start_qn - 1e-4 and n.qn <= score_end_qn + 1e-4 then
+          local pitch = math.max(0, math.min(127, math.floor((n.pitch or 60) + 0.5)))
+          local vel = math.max(1, math.min(127, math.floor((n.vel or 90) + 0.5)))
+          if n.is_accent and vel < 120 then vel = 122 end
+
+          local raw_on = qn_to_tick(n.qn)
+          local raw_end = qn_to_tick((n.end_qn and n.end_qn > n.qn) and n.end_qn or (n.qn + 0.25))
+          local t_on = math.floor(raw_on / q_step_ticks + 0.5) * q_step_ticks
+          local t_dur = math.max(q_step_ticks, math.floor((raw_end - raw_on) / q_step_ticks + 0.5) * q_step_ticks)
+
+          if n.is_dead then
+            t_dur = math.max(30, math.floor(t_dur * 0.25))
+            add_ev(tr_events, t_on, 5, midi_meta_event(0x01, "X"))
+          elseif n.is_pm then
+            t_dur = math.max(60, math.floor(t_dur * 0.70))
+            if not in_pm then
+              add_ev(tr_events, t_on, 5, midi_meta_event(0x01, "P.M."))
+              in_pm = true
+            end
+          else
+            if in_pm then
+              add_ev(tr_events, t_on, 5, midi_meta_event(0x01, "Open"))
+              in_pm = false
+            end
+          end
+
+          add_ev(tr_events, t_on, 6, string.char(0x90 | ch, pitch, vel))
+          add_ev(tr_events, t_on + t_dur, 4, string.char(0x80 | ch, pitch, 0))
+        end
+      end
+
+      for _, l in ipairs(p.lyrics or {}) do
+        if l.qn and l.qn >= score_start_qn - 1e-4 and l.qn <= score_end_qn + 1e-4 and l.text and l.text ~= "" then
+          add_ev(tr_events, qn_to_tick(l.qn), 5, midi_meta_event(0x05, l.text))
+        end
+      end
+    end
+
+    track_chunks[#track_chunks + 1] = pack_midi_track(tr_events)
+  end
+
+  local header = "MThd"
+    .. string.pack(">I4", 6)
+    .. string.pack(">I2", 1)
+    .. string.pack(">I2", #track_chunks)
+    .. string.pack(">I2", PPQ)
+
+  return header .. table.concat(track_chunks)
+end
+
 return M
