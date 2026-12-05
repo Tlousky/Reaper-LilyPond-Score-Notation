@@ -863,9 +863,11 @@ local function spawn_lilypond_job(ly_code, flags, prefix_name, extra)
   local out_prefix = extra and extra.out_prefix or base
   local log_path = base .. ".log"
   local done_path = base .. ".done"
+  local done_tmp = base .. ".done.tmp"
   local launcher_path = base .. (IS_WINDOWS and ".cmd" or ".sh")
 
   os.remove(done_path)
+  os.remove(done_tmp)
   os.remove(log_path)
 
   if not write_all(ly_path, ly_code) then
@@ -881,7 +883,8 @@ local function spawn_lilypond_job(ly_code, flags, prefix_name, extra)
       "set GIO_USE_VFS=local",
       string.format('"%s" %s -o "%s" "%s" > "%s" 2>&1',
         state.lilypond_exe, flags, out_prefix, ly_path, log_path),
-      string.format('echo %%ERRORLEVEL%% > "%s"', done_path),
+      string.format('echo %%ERRORLEVEL%% > "%s"', done_tmp),
+      string.format('move /Y "%s" "%s" >nul 2>&1', done_tmp, done_path),
       "",
     }, "\r\n")
     exec_cmd = 'cmd.exe /D /C ""' .. launcher_path .. '""'
@@ -891,7 +894,7 @@ local function spawn_lilypond_job(ly_code, flags, prefix_name, extra)
       "export GIO_USE_VFS=local",
       string.format("%s %s -o %s %s > %s 2>&1",
         sh_quote(state.lilypond_exe), flags, sh_quote(out_prefix), sh_quote(ly_path), sh_quote(log_path)),
-      string.format("echo $? > %s", sh_quote(done_path)),
+      string.format("echo $? > %s && mv -f %s %s", sh_quote(done_tmp), sh_quote(done_tmp), sh_quote(done_path)),
       "",
     }, "\n")
     exec_cmd = "/bin/sh " .. sh_quote(launcher_path)
@@ -1177,16 +1180,47 @@ local function trigger_export()
   end
 end
 
+local function extract_lilypond_error(log_text, exit_code, png_missing)
+  if log_text and log_text ~= "" then
+    local err = log_text:match("([^\r\n]*error:[^\r\n]*)")
+      or log_text:match("([^\r\n]*In procedure[^\r\n]*)")
+      or log_text:match("([^\r\n]*ERROR:[^\r\n]*)")
+      or log_text:match("([^\r\n]*fatal[^\r\n]*)")
+    if err and err ~= "" then
+      return err:match("^%s*(.-)%s*$")
+    end
+  end
+  if png_missing and exit_code == 0 then
+    return "LilyPond exited 0 but no PNG output was written (see last_failed.log)."
+  end
+  return string.format("LilyPond failed (exit %s; see last_failed.log).", tostring(exit_code))
+end
+
+local function save_failed_diagnostics(job, log_text)
+  local ly_src = read_all(job.ly_path)
+  if ly_src then write_all(state.work_dir .. SEP .. "last_failed.ly", ly_src) end
+  if log_text then write_all(state.work_dir .. SEP .. "last_failed.log", log_text) end
+end
+
 local function poll_jobs()
   local job = state.running_job
   if job and file_exists(job.done_path) then
-    local done_str = read_all(job.done_path) or "1"
-    local exit_code = tonumber(done_str:match("%-?%d+")) or 1
+    local done_str = read_all(job.done_path)
+    local exit_code = done_str and tonumber(done_str:match("%-?%d+")) or nil
+    if exit_code == nil then
+      if (reaper.time_precise() - (job.done_seen_at or reaper.time_precise())) < 1.0 then
+        job.done_seen_at = job.done_seen_at or reaper.time_precise()
+        return
+      end
+      exit_code = 1
+    end
     local log_text = read_all(job.log_path) or ""
     local elapsed = reaper.time_precise() - job.started_at
+    local png_to_load = file_exists(job.png_path) and job.png_path
+      or (file_exists(job.out_prefix .. "-page1.png") and (job.out_prefix .. "-page1.png") or nil)
 
-    if exit_code == 0 and file_exists(job.png_path) then
-      local new_img = ImGui.CreateImage(job.png_path, ImGui.ImageFlags_NoErrors)
+    if exit_code == 0 and png_to_load then
+      local new_img = ImGui.CreateImage(png_to_load, ImGui.ImageFlags_NoErrors)
       if new_img then
         if state.score_img then
           pcall(ImGui.Detach, state.ctx, state.score_img)
@@ -1206,18 +1240,26 @@ local function poll_jobs()
         state.error_text = "Failed to load rendered PNG into GPU texture."
       end
     else
-      local first_err = log_text:match("([^\r\n]*error:[^\r\n]*)") or "LilyPond compilation failed."
-      state.error_text = first_err
+      save_failed_diagnostics(job, log_text)
+      state.error_text = extract_lilypond_error(log_text, exit_code, png_to_load == nil)
     end
 
+    os.remove(job.out_prefix .. "-page1.png")
     cleanup_job_temp(job, false)
     state.running_job = nil
   end
 
   local ej = state.export_job
   if ej and file_exists(ej.done_path) then
-    local done_str = read_all(ej.done_path) or "1"
-    local exit_code = tonumber(done_str:match("%-?%d+")) or 1
+    local done_str = read_all(ej.done_path)
+    local exit_code = done_str and tonumber(done_str:match("%-?%d+")) or nil
+    if exit_code == nil then
+      if (reaper.time_precise() - (ej.done_seen_at or reaper.time_precise())) < 1.0 then
+        ej.done_seen_at = ej.done_seen_at or reaper.time_precise()
+        return
+      end
+      exit_code = 1
+    end
     local spec = ej.extra.spec
     local target_path = ej.extra.target_path or ej.pdf_path
     if exit_code == 0 and file_exists(target_path) then
@@ -1228,9 +1270,9 @@ local function poll_jobs()
       end
     else
       local log_text = read_all(ej.log_path) or ""
-      local first_err = log_text:match("([^\r\n]*error:[^\r\n]*)")
+      save_failed_diagnostics(ej, log_text)
       state.export_status = (spec and spec.label or "Score") .. " export failed."
-      if first_err then state.error_text = first_err end
+      state.error_text = extract_lilypond_error(log_text, exit_code, not file_exists(target_path))
     end
     cleanup_job_temp(ej, true)
     if spec and not spec.keep_ly then
